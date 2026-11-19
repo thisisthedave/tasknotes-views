@@ -22,7 +22,15 @@ export class CycleRolloverService {
 		for (const task of eligible) {
 			const projects = this.replaceProject(task, previousProject, newLink);
 			if (!projects) continue;
-			await api.tasks.update(task.path, { projects });
+			// TaskNotes' query can retain a deleted sync-conflict note; only write tasks still in the vault.
+			if (!(this.app.vault.getAbstractFileByPath(task.path) instanceof TFile)) continue;
+			try {
+				await api.tasks.update(task.path, { projects });
+			} catch (error) {
+				// A file can disappear after the check while sync resolves it; preserve all other failures.
+				if (!this.app.vault.getAbstractFileByPath(task.path) && /ENOENT/.test(String(error))) continue;
+				throw error;
+			}
 			updated += 1;
 		}
 		return updated;
