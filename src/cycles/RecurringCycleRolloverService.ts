@@ -1,12 +1,14 @@
 import { generateRecurringInstances } from '@tasknotes/model/recurrence';
-import { App, Modal, Setting, TFile } from 'obsidian';
+import { App, Modal, moment as obsidianMoment, Setting, TFile } from 'obsidian';
+import type Moment from 'moment';
 import type TaskNotesViewsPlugin from '../main';
 import { getWritableTaskNotesApi, TaskNotesEventPayload, TaskNotesTask } from '../tasknotes/TaskNotesApi';
 import { CycleProjectService } from './CycleProjectService';
-import { isDateInCycleRange } from './CycleSchedule';
+import { CycleDateRange, isDateInCycleRange } from './CycleSchedule';
 import { CycleSnapshotService } from './CycleSnapshotService';
 
 type RecurringCycleDecision = 'keep' | 'remove' | 'rollover';
+const moment: typeof Moment = obsidianMoment;
 
 /** Watches recurring completions and gives users control of the parent task after its final cycle occurrence. */
 export class RecurringCycleRolloverService {
@@ -25,28 +27,35 @@ export class RecurringCycleRolloverService {
 		if (!task?.recurrence) return;
 		const occurrenceDate = this.getNewCompletionDate(payload.before, task);
 		if (!occurrenceDate) return;
-		for (const cycle of this.getAssignedCycles(task, occurrenceDate)) {
-			if (!this.isFinalCycleOccurrence(task, cycle, occurrenceDate)) continue;
-			const nextOccurrence = this.getNextOccurrence(task, occurrenceDate);
-			if (!nextOccurrence) continue;
+		// TaskNotes records the recurrence identity in complete_instances and the action time in the event.
+		const timestamp = payload.timestamp && moment(payload.timestamp, moment.ISO_8601, true);
+		const completedDate = timestamp && timestamp.isValid() ? timestamp.format('YYYY-MM-DD') : occurrenceDate;
+		const assigned = this.getAssignedCycles(task);
+		const active = assigned.filter(({ range }) => occurrenceDate <= range.endDate && isDateInCycleRange(completedDate, range));
+		const sourceCycles = active.length > 0 ? active : assigned.filter(({ range }) => isDateInCycleRange(occurrenceDate, range));
+		for (const { cycle, range } of sourceCycles) {
+			const overdue = occurrenceDate < range.startDate;
+			const nextOccurrence = this.getNextOccurrence(task, occurrenceDate, overdue ? completedDate : occurrenceDate);
+			if (!nextOccurrence || nextOccurrence <= range.endDate) continue;
 			const destination = this.projects.getCycleDestinationForDate(nextOccurrence, cycle);
 			const decision = await promptForRecurringCycleDecision(this.app, this.plugin, task, cycle, destination.name, destination.file === null);
 			if (decision === 'keep') continue;
 			// Persist occurrence history before assignment changes so an active graph retains completed work.
-			await this.snapshots.snapshotRecurringTaskRemoval(cycle, task);
+			await this.snapshots.snapshotRecurringTaskRemoval(cycle, task, overdue ? { occurrenceDate, completedDate } : undefined);
 			if (decision === 'remove') await this.removeFromCycle(task, cycle);
 			else await this.moveToCycle(task, cycle, destination.file ?? await this.projects.createCycle({ range: destination.range, cycleNumber: destination.cycleNumber }));
 		}
 	}
 
-	/** Finds cycle projects linked from the completed parent and containing that occurrence date. */
-	private getAssignedCycles(task: TaskNotesTask, occurrenceDate: string): TFile[] {
-		return this.projects.listCycleFiles().filter((cycle) => {
+	/** Finds dated cycle projects linked from the completed parent. */
+	private getAssignedCycles(task: TaskNotesTask): Array<{ cycle: TFile; range: CycleDateRange }> {
+		return this.projects.listCycleFiles().flatMap((cycle) => {
+			if (!this.referencesCycle(task, cycle)) return [];
 			const frontmatter = this.app.metadataCache.getFileCache(cycle)?.frontmatter;
 			const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
 			const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
-			return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate) &&
-				isDateInCycleRange(occurrenceDate, { startDate, endDate }) && this.referencesCycle(task, cycle);
+			return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)
+				? [{ cycle, range: { startDate, endDate } }] : [];
 		});
 	}
 
@@ -56,23 +65,14 @@ export class RecurringCycleRolloverService {
 		return (after.complete_instances ?? []).find((date) => !previous.has(date)) ?? null;
 	}
 
-	/** Tests whether the newly completed occurrence is the last recurrence scheduled inside this cycle. */
-	private isFinalCycleOccurrence(task: TaskNotesTask, cycle: TFile, occurrenceDate: string): boolean {
-		const frontmatter = this.app.metadataCache.getFileCache(cycle)?.frontmatter;
-		const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
-		const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
-		const occurrences = generateRecurringInstances(task, new Date(`${startDate}T00:00:00Z`), new Date(`${endDate}T23:59:59Z`));
-		const finalDate = occurrences.at(-1)?.toISOString().slice(0, 10);
-		return Boolean(finalDate && occurrenceDate >= finalDate);
-	}
-
-	/** Finds the first recurrence after the completed cycle occurrence within a deliberately generous future horizon. */
-	private getNextOccurrence(task: TaskNotesTask, occurrenceDate: string): string | null {
+	/** Finds the next recurrence after the completed instance, starting no earlier than the search floor. */
+	private getNextOccurrence(task: TaskNotesTask, occurrenceDate: string, earliestDate: string): string | null {
 		const start = new Date(`${occurrenceDate}T00:00:00Z`);
 		start.setUTCDate(start.getUTCDate() + 1);
-		const end = new Date(start);
+		const searchStart = earliestDate > occurrenceDate ? new Date(`${earliestDate}T00:00:00Z`) : start;
+		const end = new Date(searchStart);
 		end.setUTCFullYear(end.getUTCFullYear() + 10);
-		return generateRecurringInstances(task, start, end)[0]?.toISOString().slice(0, 10) ?? null;
+		return generateRecurringInstances(task, searchStart, end)[0]?.toISOString().slice(0, 10) ?? null;
 	}
 
 	/** Removes one cycle link while preserving every unrelated project relationship. */

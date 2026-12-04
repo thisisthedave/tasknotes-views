@@ -42,7 +42,7 @@ function getTaskProperty(task: TaskNotesTask, property: string): unknown {
 }
 
 /** Reads a positive numeric scope value from a configured task property. */
-function getScope(task: TaskNotesTask, property: string): number {
+export function getScope(task: TaskNotesTask, property: string): number {
 	const value = getTaskProperty(task, property);
 	const numeric = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : Number.NaN;
 	return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;

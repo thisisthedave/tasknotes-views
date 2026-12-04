@@ -31,7 +31,7 @@ describe('cycle schedule', () => {
 });
 
 /** Builds the minimal metadata-backed cycle service needed to test date inference. */
-function createCycleService(cycles: Array<{ path: string; startDate: string; endDate: string }>, cycleNameFormat = 'YYYY-[Cycle]-{cycle}', cycleProjectFolder = ''): CycleProjectService {
+function createCycleService(cycles: Array<{ path: string; startDate: string; endDate: string }>, cycleNameFormat = 'YYYY-[Cycle]-{cycle}', cycleProjectFolder = '', cycleDurationWeeks = 2): CycleProjectService {
 	const files = cycles.map((cycle) => Object.assign(new TFile(), { path: cycle.path }));
 	const metadata = new Map(cycles.map((cycle) => [cycle.path, {
 		frontmatter: { scheduled: cycle.startDate, due: cycle.endDate },
@@ -46,13 +46,25 @@ function createCycleService(cycles: Array<{ path: string; startDate: string; end
 	const plugin = {
 		settings: {
 			cycleProjectFolder, projectStartProperty: 'scheduled', projectEndProperty: 'due',
-			cycleStartDay: 'monday', cycleDurationWeeks: 2, cycleNameFormat,
+			cycleStartDay: 'monday', cycleDurationWeeks, cycleNameFormat,
 		},
 	} as unknown as ConstructorParameters<typeof CycleProjectService>[1];
 	return new CycleProjectService(app, plugin);
 }
 
 describe('cycle project inference', () => {
+	it('plans the new week-year destination even when last year has a week 01 note', () => {
+		const current = Object.assign(new TFile(), { path: 'journal/2026/11-November/2026-Week-49.md' });
+		const service = createCycleService([
+			{ path: current.path, startDate: '2026-11-30', endDate: '2026-12-06' },
+			{ path: 'journal/2026/12-December/2026-Week-01.md', startDate: '2025-12-29', endDate: '2026-01-04' },
+		], 'YYYY/MM-MMMM/YYYY-[Week]-ww', 'journal', 1);
+		const destination = service.getCycleDestinationForDate('2027-01-01', current);
+		expect(destination.name).toBe('2027-Week-01');
+		expect(destination.file).toBeNull();
+		expect(service.getCyclePath(destination.range, destination.cycleNumber)).toBe('journal/2026/12-December/2027-Week-01.md');
+	});
+
 	it('opens the configured weekly note before an overlapping old cycle', () => {
 		const service = createCycleService([
 			{ path: 'journal/2026-Cycle-7.md', startDate: '2026-11-02', endDate: '2026-11-08' },
@@ -82,6 +94,11 @@ describe('cycle project inference', () => {
 });
 
 describe('cycle naming', () => {
+	it('uses the ISO week year for ISO week numbers', () => {
+		expect(renderCycleRelativePath('YYYY-[Week]-WW', '2027-01-01', 1)).toBe('2026-Week-53');
+		expect(renderCycleRelativePath('[YYYY]-YYYY-[Week]-WW', '2027-01-04', 1)).toBe('YYYY-2027-Week-01');
+	});
+
 	it('combines Moment syntax with the annual cycle counter token', () => {
 		expect(renderCycleRelativePath('YYYY/YYYY-[Cycle]-{cycle}', '2026-08-03', 7))
 			.toBe('2026/2026-Cycle-7');

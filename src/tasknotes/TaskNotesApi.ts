@@ -31,6 +31,7 @@ export interface TaskNotesTask {
 
 /** Describes the public TaskNotes event facts needed by cycle integrations. */
 export interface TaskNotesEventPayload {
+	timestamp?: string;
 	task?: TaskNotesTask;
 	before?: TaskNotesTask;
 	after?: TaskNotesTask;

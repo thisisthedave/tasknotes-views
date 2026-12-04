@@ -210,7 +210,7 @@ export function mergeCycleSnapshotRecurringProgress(
 	const present = new Set((liveProgress.workItems ?? []).filter((item) => item.recurring && item.taskPath && item.recurrenceDate)
 		.map((item) => `${item.taskPath}\u0000${item.recurrenceDate}`));
 	const snapshotItems: ProgressWorkItem[] = completedOccurrences.filter((item) =>
-		item.occurrenceDate >= liveProgress.startDate && item.occurrenceDate <= liveProgress.endDate &&
+		[item.occurrenceDate, item.completedDate].some((date) => date >= liveProgress.startDate && date <= liveProgress.endDate) &&
 		!present.has(`${item.pathAtClose}\u0000${item.occurrenceDate}`),
 	).map((item) => ({
 		name: item.titleAtClose,

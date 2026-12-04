@@ -75,10 +75,11 @@ describe('mergeCycleSnapshotRecurringProgress', () => {
 			occurrenceDate: '2026-08-10', completedDate: '2026-08-10', scopeAtClose: 10,
 		}, {
 			task: '[[Tasks/Monthly review]]', pathAtClose: 'Tasks/Monthly review.md', titleAtClose: 'Monthly review',
-			occurrenceDate: '2026-08-04', completedDate: '2026-08-04', scopeAtClose: 5,
+			occurrenceDate: '2026-07-28', completedDate: '2026-08-04', scopeAtClose: 5,
 		}], false);
 		expect(merged.scope).toBe(15);
 		expect(merged.completed).toBe(15);
+		expect(merged.points.find((point) => point.date === '2026-08-04')?.completed).toBe(5);
 		expect(merged.workItems).toHaveLength(2);
 	});
 });

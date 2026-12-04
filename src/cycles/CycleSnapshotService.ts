@@ -1,6 +1,7 @@
 import { App, moment as obsidianMoment, normalizePath, stringifyYaml, TFile } from 'obsidian';
 import type Moment from 'moment';
 import type TaskNotesViewsPlugin from '../main';
+import { getScope } from '../progress/OccurrenceProjection';
 import { loadLiveProjectProgress, mergeCycleSnapshotRecurringProgress, ProjectProgress } from '../progress/ProjectProgress';
 import { getTaskNotesApi, TaskNotesTask } from '../tasknotes/TaskNotesApi';
 
@@ -86,10 +87,15 @@ export class CycleSnapshotService {
 	}
 
 	/** Records completed recurring occurrences before their parent task leaves an active cycle. */
-	async snapshotRecurringTaskRemoval(cycle: TFile, task: TaskNotesTask): Promise<void> {
+	async snapshotRecurringTaskRemoval(cycle: TFile, task: TaskNotesTask, overdue?: Pick<CycleSnapshotRecurringCompletion, 'occurrenceDate' | 'completedDate'>): Promise<void> {
 		const progress = await loadLiveProjectProgress(this.app, cycle, this.plugin.settings);
 		if (!progress) throw new Error(`Could not calculate progress for ${cycle.path} before removing a recurring task.`);
 		const history = getCompletedRecurringInstances(progress).filter((item) => item.pathAtClose === task.path);
+		if (overdue) {
+			// Live projection only has the scheduled instance date. Record the event's completion date before moving the parent.
+			const { task: link, titleAtClose } = this.snapshotTask(task);
+			history.push({ ...overdue, task: link, pathAtClose: task.path, titleAtClose, scopeAtClose: getScope(task, this.plugin.settings.scopeProperty) });
+		}
 		if (history.length === 0) return;
 		const existing = this.resolveExistingSnapshot(cycle);
 		if (existing) {
