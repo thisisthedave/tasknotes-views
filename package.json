@@ -1,6 +1,6 @@
 {
 	"name": "tasknotes-views",
-	"version": "1.0.4-beta.1",
+	"version": "1.0.4-beta.2",
 	"description": "Project progress views for TaskNotes in Obsidian",
 	"main": "main.js",
 	"type": "module",
