@@ -65,6 +65,21 @@ describe('cycle project inference', () => {
 		expect(service.getCyclePath(destination.range, destination.cycleNumber)).toBe('journal/2026/12-December/2027-Week-01.md');
 	});
 
+	it('prefers the configured week-year path when both names cover the same date', () => {
+		const current = Object.assign(new TFile(), { path: 'journal/2026/12-December/2026-Week-50.md' });
+		const correctPath = 'journal/2026/12-December/2027-Week-01.md';
+		const range = { startDate: '2026-12-28', endDate: '2027-01-03' };
+		const service = createCycleService([
+			{ path: current.path, startDate: '2026-12-07', endDate: '2026-12-13' },
+			{ path: 'journal/2026/12-December/2026-Week-01.md', ...range },
+			{ path: correctPath, ...range },
+		], 'YYYY/MM-MMMM/YYYY-[Week]-ww', 'journal', 1);
+		const destination = service.getCycleDestinationForDate('2027-01-01', current);
+		expect(destination.file?.path).toBe(correctPath);
+		expect(destination.name).toBe('2027-Week-01');
+		expect(destination.renameTo).toBeUndefined();
+	});
+
 	it('opens the configured weekly note before an overlapping old cycle', () => {
 		const service = createCycleService([
 			{ path: 'journal/2026-Cycle-7.md', startDate: '2026-11-02', endDate: '2026-11-08' },

@@ -139,6 +139,7 @@ export const en = {
 			description: '“{taskName}” has completed its final occurrence in {cycleName}.',
 			destination: 'Rollover will use {cycleName} ({creation}).',
 			createsCycle: 'a new cycle will be created',
+			renamesCycle: 'renames {cycleName}',
 			existingCycle: 'an existing cycle',
 			keep: 'Keep assigned',
 			remove: 'Remove and snapshot',

@@ -3,7 +3,7 @@ import { App, Modal, moment as obsidianMoment, Setting, TFile } from 'obsidian';
 import type Moment from 'moment';
 import type TaskNotesViewsPlugin from '../main';
 import { getWritableTaskNotesApi, TaskNotesEventPayload, TaskNotesTask } from '../tasknotes/TaskNotesApi';
-import { CycleProjectService } from './CycleProjectService';
+import { CycleDestination, CycleProjectService } from './CycleProjectService';
 import { CycleDateRange, isDateInCycleRange } from './CycleSchedule';
 import { CycleSnapshotService } from './CycleSnapshotService';
 
@@ -38,12 +38,12 @@ export class RecurringCycleRolloverService {
 			const nextOccurrence = this.getNextOccurrence(task, occurrenceDate, overdue ? completedDate : occurrenceDate);
 			if (!nextOccurrence || nextOccurrence <= range.endDate) continue;
 			const destination = this.projects.getCycleDestinationForDate(nextOccurrence, cycle);
-			const decision = await promptForRecurringCycleDecision(this.app, this.plugin, task, cycle, destination.name, destination.file === null);
+			const decision = await promptForRecurringCycleDecision(this.app, this.plugin, task, cycle, destination);
 			if (decision === 'keep') continue;
 			// Persist occurrence history before assignment changes so an active graph retains completed work.
 			await this.snapshots.snapshotRecurringTaskRemoval(cycle, task, overdue ? { occurrenceDate, completedDate } : undefined);
 			if (decision === 'remove') await this.removeFromCycle(task, cycle);
-			else await this.moveToCycle(task, cycle, destination.file ?? await this.projects.createCycle({ range: destination.range, cycleNumber: destination.cycleNumber }));
+			else await this.moveToCycle(task, cycle, await this.projects.resolveCycleDestination(destination));
 		}
 	}
 
@@ -103,23 +103,27 @@ export class RecurringCycleRolloverService {
 	}
 }
 
-/** Requests an explicit lifecycle decision and previews whether rollover must create a cycle note. */
-function promptForRecurringCycleDecision(app: App, plugin: TaskNotesViewsPlugin, task: TaskNotesTask, cycle: TFile, destinationName: string, createsCycle: boolean): Promise<RecurringCycleDecision> {
-	return new Promise((resolve) => new RecurringCycleRolloverModal(app, plugin, task, cycle, destinationName, createsCycle, resolve).open());
+/** Requests an explicit lifecycle decision and previews any creation or rename of the destination note. */
+function promptForRecurringCycleDecision(app: App, plugin: TaskNotesViewsPlugin, task: TaskNotesTask, cycle: TFile, destination: CycleDestination): Promise<RecurringCycleDecision> {
+	return new Promise((resolve) => new RecurringCycleRolloverModal(app, plugin, task, cycle, destination, resolve).open());
 }
 
 /** Presents keep, remove, and rollover choices after the final recurring occurrence in a cycle. */
 class RecurringCycleRolloverModal extends Modal {
 	private decision: RecurringCycleDecision | null = null;
 
-	constructor(app: App, private readonly plugin: TaskNotesViewsPlugin, private readonly task: TaskNotesTask, private readonly cycle: TFile, private readonly destinationName: string, private readonly createsCycle: boolean, private readonly resolve: (decision: RecurringCycleDecision) => void) { super(app); }
+	constructor(app: App, private readonly plugin: TaskNotesViewsPlugin, private readonly task: TaskNotesTask, private readonly cycle: TFile, private readonly destination: CycleDestination, private readonly resolve: (decision: RecurringCycleDecision) => void) { super(app); }
 
 	/** Renders the explicit parent-task assignment choices. */
 	onOpen(): void {
 		const t = this.plugin.i18n.translate.bind(this.plugin.i18n);
 		this.setTitle(t('cycles.recurringRollover.title'));
 		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.description', { taskName: this.task.title ?? this.task.path, cycleName: this.cycle.basename }) });
-		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.destination', { cycleName: this.destinationName, creation: t(this.createsCycle ? 'cycles.recurringRollover.createsCycle' : 'cycles.recurringRollover.existingCycle') }) });
+		const { file, name, renameTo } = this.destination;
+		const creation = file && renameTo
+			? t('cycles.recurringRollover.renamesCycle', { cycleName: file.basename })
+			: t(file ? 'cycles.recurringRollover.existingCycle' : 'cycles.recurringRollover.createsCycle');
+		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.destination', { cycleName: name, creation }) });
 		new Setting(this.contentEl)
 			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.keep')).onClick(() => this.choose('keep')))
 			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.remove')).onClick(() => this.choose('remove')))

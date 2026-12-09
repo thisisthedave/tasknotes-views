@@ -23,6 +23,7 @@ export interface CycleDestination {
 	range: CycleDateRange;
 	cycleNumber: number;
 	name: string;
+	renameTo?: string;
 }
 
 /** Owns cycle path inference and note creation while keeping command orchestration small. */
@@ -47,13 +48,19 @@ export class CycleProjectService {
 
 	/** Finds the existing cycle whose configured project dates inclusively contain an ISO calendar date. */
 	findCycleContainingDate(date: string): TFile | null {
-		return this.listCycleFiles().find((file) => {
+		return this.getCyclesContainingDate(date)[0]?.file ?? null;
+	}
+
+	/** Reads each stored cycle whose frontmatter dates contain the requested day. */
+	private getCyclesContainingDate(date: string): Array<{ file: TFile; range: CycleDateRange }> {
+		return this.listCycleFiles().flatMap((file) => {
 			const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
 			const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
 			const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
+			const range = { startDate, endDate };
 			return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate) &&
-				isDateInCycleRange(date, { startDate, endDate });
-		}) ?? null;
+				isDateInCycleRange(date, range) ? [{ file, range }] : [];
+		});
 	}
 
 	/** Resolves today's configured note before falling back to a dated legacy cycle. */
@@ -68,19 +75,8 @@ export class CycleProjectService {
 
 	/** Plans the scheduled cycle containing a future date, preserving an already-created custom cycle when present. */
 	getCycleDestinationForDate(date: string, currentCycle: TFile): CycleDestination {
-		const existing = this.findCycleContainingDate(date);
-		if (existing) {
-			const frontmatter = this.app.metadataCache.getFileCache(existing)?.frontmatter;
-			return {
-				file: existing,
-				range: {
-					startDate: String(frontmatter?.[this.plugin.settings.projectStartProperty]),
-					endDate: String(frontmatter?.[this.plugin.settings.projectEndProperty]),
-				},
-				cycleNumber: getCycleNumber(existing.path) ?? 1,
-				name: existing.basename,
-			};
-		}
+		const existing = this.getExistingCycleDestination(date);
+		if (existing) return existing;
 		const frontmatter = this.app.metadataCache.getFileCache(currentCycle)?.frontmatter;
 		const currentRange = {
 			startDate: String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? ''),
@@ -95,6 +91,37 @@ export class CycleProjectService {
 		}
 		const path = this.getCyclePath(range, cycleNumber);
 		return { file: null, range, cycleNumber, name: path.replace(/\.md$/i, '').split('/').at(-1) ?? path };
+	}
+
+	/** Prefers a configured date-based note and identifies existing paths generated with the old calendar year. */
+	private getExistingCycleDestination(date: string): CycleDestination | null {
+		const matching = this.getCyclesContainingDate(date);
+		const first = matching[0];
+		if (!first) return null;
+		const fallback = { ...first, cycleNumber: getCycleNumber(first.file.path) ?? 1, name: first.file.basename };
+		if (this.plugin.settings.cycleNameFormat.includes('{cycle}')) return fallback;
+
+		const configured = matching.find(({ file, range }) => file.path === this.getCyclePath(range, 1));
+		if (configured) return { ...configured, cycleNumber: getCycleNumber(configured.file.path) ?? 1, name: configured.file.basename };
+
+		// Reuse the legacy note's contents and links when the old formatter produced its exact path.
+		const legacy = matching.find(({ file, range }) => file.path === this.getCyclePath(range, 1, true));
+		if (!legacy) return fallback;
+		const renameTo = this.getCyclePath(legacy.range, 1);
+		if (this.app.vault.getAbstractFileByPath(renameTo)) return fallback;
+		return { ...legacy, cycleNumber: 1, name: renameTo.split('/').at(-1)?.replace(/\.md$/i, '') ?? renameTo, renameTo };
+	}
+
+	/** Resolves a confirmed destination, repairing a legacy filename through Obsidian's link-aware rename. */
+	async resolveCycleDestination(destination: CycleDestination): Promise<TFile> {
+		const { file, renameTo, range, cycleNumber } = destination;
+		if (!file) return this.createCycle({ range, cycleNumber });
+		if (renameTo && file.path !== renameTo) {
+			await this.ensureParentFolders(renameTo);
+			if (this.app.vault.getAbstractFileByPath(renameTo)) throw new Error(`Cycle rename destination already exists: ${renameTo}`);
+			await this.app.fileManager.renameFile(file, renameTo);
+		}
+		return file;
 	}
 
 	/**
@@ -135,8 +162,8 @@ export class CycleProjectService {
 	}
 
 	/** Builds the vault-relative Markdown path for a scheduled cycle. */
-	getCyclePath(range: CycleDateRange, cycleNumber: number): string {
-		const relative = renderCycleRelativePath(this.plugin.settings.cycleNameFormat, range.startDate, cycleNumber).replace(/\.md$/i, '');
+	getCyclePath(range: CycleDateRange, cycleNumber: number, legacyCalendarYear = false): string {
+		const relative = renderCycleRelativePath(this.plugin.settings.cycleNameFormat, range.startDate, cycleNumber, legacyCalendarYear).replace(/\.md$/i, '');
 		const folder = this.getCycleFolder();
 		return normalizePath(`${folder ? `${folder}/` : ''}${relative}.md`);
 	}

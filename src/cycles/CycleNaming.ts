@@ -24,8 +24,8 @@ function useWeekYear(format: string): string {
 }
 
 /** Renders Moment-compatible date tokens plus the plugin's unambiguous {cycle} sequence token. */
-export function renderCycleRelativePath(format: string, startDate: string, cycleNumber: number): string {
-	const withSentinel = useWeekYear(format).replaceAll('{cycle}', `[${COUNTER_SENTINEL}]`);
+export function renderCycleRelativePath(format: string, startDate: string, cycleNumber: number, legacyCalendarYear = false): string {
+	const withSentinel = (legacyCalendarYear ? format : useWeekYear(format)).replaceAll('{cycle}', `[${COUNTER_SENTINEL}]`);
 	const rendered = moment(startDate, 'YYYY-MM-DD', true).format(withSentinel);
 	return normalizePath(rendered.replaceAll(COUNTER_SENTINEL, String(cycleNumber)));
 }
