@@ -50,6 +50,9 @@ vi.mock('obsidian', async (importOriginal) => {
 /** Builds a completion event and a vault that records cycle and task changes. */
 function setupCompletion(recurrence: string, nextScheduled: string, options: {
 	yearBoundary?: boolean;
+	occurrenceDate?: string;
+	projects?: string[];
+	prompts?: boolean;
 } = {}) {
 	const { yearBoundary = false } = options;
 	const current = Object.assign(new TFile(), { path: yearBoundary ? 'Cycles/2026-Week-50.md' : 'Cycles/2026-Week-49.md' });
@@ -58,10 +61,10 @@ function setupCompletion(recurrence: string, nextScheduled: string, options: {
 		[current, yearBoundary ? { scheduled: '2026-12-07', due: '2026-12-13' } : { scheduled: '2026-11-30', due: '2026-12-06' }],
 		[destination, yearBoundary ? { scheduled: '2026-12-28', due: '2027-01-03' } : { scheduled: '2026-12-07', due: '2026-12-13' }],
 	]);
-	const scheduled = yearBoundary ? '2026-12-07' : '2026-11-23';
+	const scheduled = options.occurrenceDate ?? (yearBoundary ? '2026-12-07' : '2026-11-23');
 	const before: TaskNotesTask = {
 		path: 'Tasks/Recycling.md', title: 'Recycling', status: 'open', recurrence,
-		scheduled, projects: [`[[Cycles/${current.basename}]]`, '[[Home]]'], timeEstimate: 15,
+		scheduled, projects: options.projects ?? [`[[Cycles/${current.basename}]]`, '[[Home]]'], timeEstimate: 15,
 	};
 	const after = { ...before, complete_instances: [scheduled], scheduled: nextScheduled };
 	const create = vi.fn((path: string, _content: string) => Object.assign(new TFile(), { path }));
@@ -91,6 +94,7 @@ function setupCompletion(recurrence: string, nextScheduled: string, options: {
 	const plugin = {
 		settings: {
 			...DEFAULT_SETTINGS, cycleNameFormat: 'YYYY-[Week]-ww', cycleProjectFolder: 'Cycles', cycleDurationWeeks: 1,
+			recurringTaskRollover: options.prompts ?? true,
 		},
 		i18n: { translate },
 	} as unknown as ConstructorParameters<typeof RecurringCycleRolloverService>[1];
@@ -121,11 +125,31 @@ describe('recurring cycle rollover', () => {
 		expect(create.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0] ?? 0);
 	});
 
-
-	it('does not roll over an overdue completion if the next recurrence is still in the current cycle', async () => {
-		const { service, before, after, create, update } = setupCompletion('DTSTART:20261123;FREQ=WEEKLY', '2026-11-30');
+	it('credits a completion even when the next occurrence is already in the assigned cycle', async () => {
+		const { service, before, after, create, update, translate } = setupCompletion('DTSTART:20261123;FREQ=WEEKLY', '2026-11-30');
 		await service.handleCompletion({ timestamp: '2026-11-30T12:00:00Z', before, after });
-		expect(create).not.toHaveBeenCalled();
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(translate).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it('credits the early annual completion to Week 50 and rolls over to the 2027 occurrence', async () => {
+		const { service, before, after, create, update } = setupCompletion('DTSTART:20261221;FREQ=YEARLY', '2027-12-21',
+			{ yearBoundary: true, occurrenceDate: '2026-12-21' });
+		await service.handleCompletion({ timestamp: '2026-12-09T23:27:10Z', before, after });
+		expect(create).toHaveBeenCalledWith('Cycle snapshots/2026-Week-50 snapshot.md', expect.stringContaining(
+			'"occurrenceDate":"2026-12-21","completedDate":"2026-12-09"',
+		));
+		expect(create).toHaveBeenCalledWith('Cycles/2027-Week-52.md', '');
+		expect(update).toHaveBeenCalledWith('Tasks/Recycling.md', { projects: ['[[Cycles/2027-Week-52]]', '[[Home]]'] });
+	});
+
+	it('credits the actual cycle when the task is assigned elsewhere and prompts are disabled', async () => {
+		const { service, before, after, create, update, translate } = setupCompletion('DTSTART:20261123;FREQ=WEEKLY;INTERVAL=2', '2026-12-07',
+			{ projects: ['[[Cycles/2026-Week-50]]', '[[Home]]'], prompts: false });
+		await service.handleCompletion({ timestamp: '2026-12-02T12:00:00Z', before, after });
+		expect(create).toHaveBeenCalledWith('Cycle snapshots/2026-Week-49 snapshot.md', expect.any(String));
+		expect(translate).not.toHaveBeenCalled();
 		expect(update).not.toHaveBeenCalled();
 	});
 });

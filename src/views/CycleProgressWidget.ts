@@ -104,7 +104,7 @@ export function createCycleProgressWidget(plugin: TaskNotesViewsPlugin, file: TF
 		try {
 			const snapshotProgress = loadCycleSnapshotProgress(plugin.app, file);
 			const today = moment().format('YYYY-MM-DD');
-			// Closed windows stay immutable; an active window combines removed parent history with live assignments.
+			// Closed windows stay immutable; an active window combines completion history with live assignments.
 			const useSnapshot = snapshotProgress && (today < snapshotProgress.startDate || today > snapshotProgress.endDate);
 			const liveProgress = useSnapshot ? null : await loadLiveProjectProgress(plugin.app, file, plugin.settings);
 			const progress = useSnapshot ? snapshotProgress : liveProgress && mergeCycleSnapshotRecurringProgress(
@@ -151,6 +151,10 @@ export function createCycleProgressWidget(plugin: TaskNotesViewsPlugin, file: TF
 	] : [];
 	const settingsRef = plugin.onSettingsChanged(scheduleRefresh);
 	const localeRef = plugin.i18n.on('locale-changed', scheduleRefresh);
+	// Completion history can change after the task event, even when the task stays assigned.
+	const metadataRef = plugin.app.metadataCache.on('changed', (changedFile, _data, cache) => {
+		if (changedFile === file || cache.frontmatter?.cycle === `[[${file.path.replace(/\.md$/i, '')}]]`) scheduleRefresh();
+	});
 	void refresh();
 
 	return {
@@ -161,6 +165,7 @@ export function createCycleProgressWidget(plugin: TaskNotesViewsPlugin, file: TF
 			for (const ref of eventRefs) api?.events?.off(ref);
 			plugin.offSettingsChanged(settingsRef);
 			plugin.i18n.offref(localeRef);
+			plugin.app.metadataCache.offref(metadataRef);
 			chart?.dispose();
 		},
 	};

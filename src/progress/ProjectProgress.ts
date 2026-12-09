@@ -201,33 +201,45 @@ function buildProjectProgressFromWorkItems(
 	return { projectName, startDate, endDate, scope, scheduled: points.at(-1)?.scheduled ?? 0, started: points.at(-1)?.started ?? 0, completed: points.at(-1)?.completed ?? 0, today, scopeIsDuration: options.scopeIsDuration, workItems, points };
 }
 
-/** Merges removed recurring occurrence history into an active cycle without duplicating live projections. */
+/** Applies recorded completion dates to live occurrences and credits completed work outside live membership. */
 export function mergeCycleSnapshotRecurringProgress(
 	liveProgress: ProjectProgress,
 	completedOccurrences: CycleSnapshotRecurringCompletion[],
 	countWeekends: boolean,
 ): ProjectProgress {
-	const present = new Set((liveProgress.workItems ?? []).filter((item) => item.recurring && item.taskPath && item.recurrenceDate)
-		.map((item) => `${item.taskPath}\u0000${item.recurrenceDate}`));
-	const snapshotItems: ProgressWorkItem[] = completedOccurrences.filter((item) =>
-		[item.occurrenceDate, item.completedDate].some((date) => date >= liveProgress.startDate && date <= liveProgress.endDate) &&
-		!present.has(`${item.pathAtClose}\u0000${item.occurrenceDate}`),
-	).map((item) => ({
+	const credited = completedOccurrences.filter((item) =>
+		item.completedDate >= liveProgress.startDate && item.completedDate <= liveProgress.endDate);
+	if (credited.length === 0) return liveProgress;
+	const history = new Map(credited.map((item) => [`${item.pathAtClose}\u0000${item.occurrenceDate}`, item]));
+	const liveItems = (liveProgress.workItems ?? []).map((item) => {
+		if (!item.recurring) return item;
+		const key = `${item.taskPath}\u0000${item.recurrenceDate}`;
+		const parentKey = item.recurrenceParentPath ? `${item.recurrenceParentPath}\u0000${item.recurrenceDate}` : key;
+		const completion = history.get(parentKey) ?? history.get(key);
+		if (!completion) return item;
+		// The event date supersedes the recurrence rule's projected completion date for the same instance.
+		history.delete(key);
+		history.delete(parentKey);
+		const startedDate = item.startedDate && item.startedDate !== item.completedDate
+			? item.startedDate : completion.completedDate;
+		return { ...item, startedDate, completedDate: completion.completedDate };
+	});
+	const snapshotItems: ProgressWorkItem[] = [...history.values()].map((item) => ({
 		name: item.titleAtClose,
 		scope: item.scopeAtClose,
 		taskPath: item.pathAtClose,
 		recurring: true,
 		recurrenceDate: item.occurrenceDate,
-		scheduledDate: item.occurrenceDate,
+		scheduledDate: item.occurrenceDate < item.completedDate ? item.occurrenceDate : item.completedDate,
 		startedDate: item.completedDate,
 		completedDate: item.completedDate,
 	}));
-	if (snapshotItems.length === 0) return liveProgress;
-	return buildProjectProgressFromWorkItems(liveProgress.projectName, liveProgress.startDate, liveProgress.endDate,
-		[...(liveProgress.workItems ?? []), ...snapshotItems], {
+	const progress = buildProjectProgressFromWorkItems(liveProgress.projectName, liveProgress.startDate, liveProgress.endDate,
+		[...liveItems, ...snapshotItems], {
 			scopeProperty: '', taskStartProperty: '', taskScheduledProperty: '', inProgressStatuses: [],
 			scopeIsDuration: liveProgress.scopeIsDuration, countWeekends, today: liveProgress.today,
 		});
+	return { ...liveProgress, ...progress };
 }
 
 /** Loads project dates and matching project tasks through Obsidian and TaskNotes' public query API. */

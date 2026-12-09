@@ -69,7 +69,7 @@ export const en = {
 			},
 			recurringRollover: {
 				name: 'Recurring task rollover',
-				description: 'Prompt to keep, remove, or roll over a recurring task after its final occurrence in a cycle.',
+				description: 'Offer to roll over a completed recurring task when its next occurrence is in a cycle it is not assigned to.',
 			},
 			snapshotOnClose: {
 				name: 'Snapshot cycle progress on close',
@@ -135,14 +135,14 @@ export const en = {
 			confirm: 'Roll over',
 		},
 		recurringRollover: {
-			title: 'Recurring task reached the end of this cycle',
-			description: '“{taskName}” has completed its final occurrence in {cycleName}.',
+			title: 'Roll over recurring task?',
+			description: '“{taskName}” has a next occurrence in a cycle it is not assigned to.',
 			destination: 'Rollover will use {cycleName} ({creation}).',
 			createsCycle: 'a new cycle will be created',
 			renamesCycle: 'renames {cycleName}',
 			existingCycle: 'an existing cycle',
 			keep: 'Keep assigned',
-			remove: 'Remove and snapshot',
+			remove: 'Remove from cycle',
 			rollover: 'Roll over',
 		},
 		projectPicker: {

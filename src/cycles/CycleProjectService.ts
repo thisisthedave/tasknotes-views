@@ -74,17 +74,17 @@ export class CycleProjectService {
 	}
 
 	/** Plans the scheduled cycle containing a future date, preserving an already-created custom cycle when present. */
-	getCycleDestinationForDate(date: string, currentCycle: TFile): CycleDestination {
+	getCycleDestinationForDate(date: string, currentCycle?: TFile): CycleDestination {
 		const existing = this.getExistingCycleDestination(date);
 		if (existing) return existing;
-		const frontmatter = this.app.metadataCache.getFileCache(currentCycle)?.frontmatter;
+		const frontmatter = currentCycle && this.app.metadataCache.getFileCache(currentCycle)?.frontmatter;
 		const currentRange = {
 			startDate: String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? ''),
 			endDate: String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? ''),
 		};
-		let range = /^\d{4}-\d{2}-\d{2}$/.test(currentRange.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(currentRange.endDate)
+		let range = /^\d{4}-\d{2}-\d{2}$/.test(currentRange.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(currentRange.endDate) && date >= currentRange.startDate
 			? currentRange : getCycleDateRange(date, this.plugin.settings.cycleStartDay, this.plugin.settings.cycleDurationWeeks);
-		let cycleNumber = getCycleNumber(currentCycle.path) ?? 1;
+		let cycleNumber = currentCycle ? getCycleNumber(currentCycle.path) ?? 1 : 1;
 		while (!isDateInCycleRange(date, range)) {
 			range = getNextCycleDateRange(range, this.plugin.settings.cycleDurationWeeks);
 			cycleNumber += 1;
@@ -94,7 +94,7 @@ export class CycleProjectService {
 	}
 
 	/** Prefers a configured date-based note and identifies existing paths generated with the old calendar year. */
-	private getExistingCycleDestination(date: string): CycleDestination | null {
+	getExistingCycleDestination(date: string): CycleDestination | null {
 		const matching = this.getCyclesContainingDate(date);
 		const first = matching[0];
 		if (!first) return null;

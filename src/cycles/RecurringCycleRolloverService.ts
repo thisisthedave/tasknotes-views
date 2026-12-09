@@ -4,13 +4,12 @@ import type Moment from 'moment';
 import type TaskNotesViewsPlugin from '../main';
 import { getWritableTaskNotesApi, TaskNotesEventPayload, TaskNotesTask } from '../tasknotes/TaskNotesApi';
 import { CycleDestination, CycleProjectService } from './CycleProjectService';
-import { CycleDateRange, isDateInCycleRange } from './CycleSchedule';
 import { CycleSnapshotService } from './CycleSnapshotService';
 
 type RecurringCycleDecision = 'keep' | 'remove' | 'rollover';
 const moment: typeof Moment = obsidianMoment;
 
-/** Watches recurring completions and gives users control of the parent task after its final cycle occurrence. */
+/** Credits recurring completions and offers to assign the parent to the next occurrence's cycle. */
 export class RecurringCycleRolloverService {
 	private readonly projects: CycleProjectService;
 	private readonly snapshots: CycleSnapshotService;
@@ -20,9 +19,8 @@ export class RecurringCycleRolloverService {
 		this.snapshots = new CycleSnapshotService(app, plugin);
 	}
 
-	/** Handles only newly completed recurring instances that finish a currently assigned cycle window. */
+	/** Records each new completion before considering any change to cycle assignments. */
 	async handleCompletion(payload: TaskNotesEventPayload): Promise<void> {
-		if (!this.plugin.settings.recurringTaskRollover) return;
 		const task = payload.after ?? payload.task;
 		if (!task?.recurrence) return;
 		const occurrenceDate = this.getNewCompletionDate(payload.before, task);
@@ -30,33 +28,24 @@ export class RecurringCycleRolloverService {
 		// TaskNotes records the recurrence identity in complete_instances and the action time in the event.
 		const timestamp = payload.timestamp && moment(payload.timestamp, moment.ISO_8601, true);
 		const completedDate = timestamp && timestamp.isValid() ? timestamp.format('YYYY-MM-DD') : occurrenceDate;
-		const assigned = this.getAssignedCycles(task);
-		const active = assigned.filter(({ range }) => occurrenceDate <= range.endDate && isDateInCycleRange(completedDate, range));
-		const sourceCycles = active.length > 0 ? active : assigned.filter(({ range }) => isDateInCycleRange(occurrenceDate, range));
-		for (const { cycle, range } of sourceCycles) {
-			const overdue = occurrenceDate < range.startDate;
-			const nextOccurrence = this.getNextOccurrence(task, occurrenceDate, overdue ? completedDate : occurrenceDate);
-			if (!nextOccurrence || nextOccurrence <= range.endDate) continue;
-			const destination = this.projects.getCycleDestinationForDate(nextOccurrence, cycle);
-			const decision = await promptForRecurringCycleDecision(this.app, this.plugin, task, cycle, destination);
-			if (decision === 'keep') continue;
-			// Persist occurrence history before assignment changes so an active graph retains completed work.
-			await this.snapshots.snapshotRecurringTaskRemoval(cycle, task, overdue ? { occurrenceDate, completedDate } : undefined);
-			if (decision === 'remove') await this.removeFromCycle(task, cycle);
-			else await this.moveToCycle(task, cycle, await this.projects.resolveCycleDestination(destination));
-		}
-	}
+		const completionCycle = this.projects.getExistingCycleDestination(completedDate)?.file ?? undefined;
+		// Credit the completion even when the task is unassigned, stays in the same cycle, or the prompt is disabled.
+		if (completionCycle) await this.snapshots.snapshotRecurringCompletion(completionCycle, task, { occurrenceDate, completedDate });
+		if (!this.plugin.settings.recurringTaskRollover) return;
 
-	/** Finds dated cycle projects linked from the completed parent. */
-	private getAssignedCycles(task: TaskNotesTask): Array<{ cycle: TFile; range: CycleDateRange }> {
-		return this.projects.listCycleFiles().flatMap((cycle) => {
-			if (!this.referencesCycle(task, cycle)) return [];
-			const frontmatter = this.app.metadataCache.getFileCache(cycle)?.frontmatter;
-			const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
-			const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
-			return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)
-				? [{ cycle, range: { startDate, endDate } }] : [];
-		});
+		const nextOccurrence = this.getNextOccurrence(task, occurrenceDate, completedDate);
+		if (!nextOccurrence) return;
+		const destination = this.projects.getCycleDestinationForDate(nextOccurrence, completionCycle);
+		if (destination.file && this.referencesCycle(task, destination.file)) return;
+
+		const assigned = this.projects.listCycleFiles().filter((cycle) => this.referencesCycle(task, cycle));
+		const previous = completionCycle && assigned.includes(completionCycle)
+			? completionCycle : assigned.length === 1 ? assigned[0] : undefined;
+		const decision = await promptForRecurringCycleDecision(this.app, this.plugin, task, previous, destination);
+		if (decision === 'remove' && previous) await this.removeFromCycle(task, previous);
+		if (decision === 'rollover') {
+			await this.moveToCycle(task, previous, await this.projects.resolveCycleDestination(destination));
+		}
 	}
 
 	/** Determines whether the event added a new instance completion, avoiding prompts after unrelated task edits. */
@@ -65,14 +54,19 @@ export class RecurringCycleRolloverService {
 		return (after.complete_instances ?? []).find((date) => !previous.has(date)) ?? null;
 	}
 
-	/** Finds the next recurrence after the completed instance, starting no earlier than the search floor. */
+	/** Uses TaskNotes' updated schedule when available and otherwise finds the next pending recurrence. */
 	private getNextOccurrence(task: TaskNotesTask, occurrenceDate: string, earliestDate: string): string | null {
+		const resolved = new Set([...(task.complete_instances ?? []), ...(task.skipped_instances ?? [])]);
+		const scheduled = task.scheduled?.slice(0, 10);
+		if (scheduled && scheduled > occurrenceDate && scheduled >= earliestDate && !resolved.has(scheduled) &&
+			moment(scheduled, 'YYYY-MM-DD', true).isValid()) return scheduled;
 		const start = new Date(`${occurrenceDate}T00:00:00Z`);
 		start.setUTCDate(start.getUTCDate() + 1);
 		const searchStart = earliestDate > occurrenceDate ? new Date(`${earliestDate}T00:00:00Z`) : start;
 		const end = new Date(searchStart);
 		end.setUTCFullYear(end.getUTCFullYear() + 10);
-		return generateRecurringInstances(task, searchStart, end)[0]?.toISOString().slice(0, 10) ?? null;
+		return generateRecurringInstances(task, searchStart, end)
+			.map((date) => date.toISOString().slice(0, 10)).find((date) => !resolved.has(date)) ?? null;
 	}
 
 	/** Removes one cycle link while preserving every unrelated project relationship. */
@@ -83,12 +77,13 @@ export class RecurringCycleRolloverService {
 	}
 
 	/** Replaces one cycle link with the destination without duplicating existing relationships. */
-	private async moveToCycle(task: TaskNotesTask, previous: TFile, next: TFile): Promise<void> {
+	private async moveToCycle(task: TaskNotesTask, previous: TFile | undefined, next: TFile): Promise<void> {
 		const api = getWritableTaskNotesApi(this.app);
 		if (!api) throw new Error('TaskNotes task-write support is unavailable.');
 		const nextLink = `[[${next.path.replace(/\.md$/i, '')}]]`;
-		await api.tasks.update(task.path, { projects: [...new Set((task.projects ?? []).map((project) =>
-			this.referencesCycleLink(project, task.path, previous) ? nextLink : project))] });
+		const projects = (task.projects ?? []).map((project) =>
+			previous && this.referencesCycleLink(project, task.path, previous) ? nextLink : project);
+		await api.tasks.update(task.path, { projects: [...new Set([...projects, nextLink])] });
 	}
 
 	/** Resolves a task project link against a cycle file. */
@@ -104,7 +99,7 @@ export class RecurringCycleRolloverService {
 }
 
 /** Requests an explicit lifecycle decision and previews any creation or rename of the destination note. */
-function promptForRecurringCycleDecision(app: App, plugin: TaskNotesViewsPlugin, task: TaskNotesTask, cycle: TFile, destination: CycleDestination): Promise<RecurringCycleDecision> {
+function promptForRecurringCycleDecision(app: App, plugin: TaskNotesViewsPlugin, task: TaskNotesTask, cycle: TFile | undefined, destination: CycleDestination): Promise<RecurringCycleDecision> {
 	return new Promise((resolve) => new RecurringCycleRolloverModal(app, plugin, task, cycle, destination, resolve).open());
 }
 
@@ -112,22 +107,22 @@ function promptForRecurringCycleDecision(app: App, plugin: TaskNotesViewsPlugin,
 class RecurringCycleRolloverModal extends Modal {
 	private decision: RecurringCycleDecision | null = null;
 
-	constructor(app: App, private readonly plugin: TaskNotesViewsPlugin, private readonly task: TaskNotesTask, private readonly cycle: TFile, private readonly destination: CycleDestination, private readonly resolve: (decision: RecurringCycleDecision) => void) { super(app); }
+	constructor(app: App, private readonly plugin: TaskNotesViewsPlugin, private readonly task: TaskNotesTask, private readonly cycle: TFile | undefined, private readonly destination: CycleDestination, private readonly resolve: (decision: RecurringCycleDecision) => void) { super(app); }
 
 	/** Renders the explicit parent-task assignment choices. */
 	onOpen(): void {
 		const t = this.plugin.i18n.translate.bind(this.plugin.i18n);
 		this.setTitle(t('cycles.recurringRollover.title'));
-		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.description', { taskName: this.task.title ?? this.task.path, cycleName: this.cycle.basename }) });
+		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.description', { taskName: this.task.title ?? this.task.path }) });
 		const { file, name, renameTo } = this.destination;
 		const creation = file && renameTo
 			? t('cycles.recurringRollover.renamesCycle', { cycleName: file.basename })
 			: t(file ? 'cycles.recurringRollover.existingCycle' : 'cycles.recurringRollover.createsCycle');
 		this.contentEl.createEl('p', { text: t('cycles.recurringRollover.destination', { cycleName: name, creation }) });
-		new Setting(this.contentEl)
-			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.keep')).onClick(() => this.choose('keep')))
-			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.remove')).onClick(() => this.choose('remove')))
-			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.rollover')).setCta().onClick(() => this.choose('rollover')));
+		const actions = new Setting(this.contentEl)
+			.addButton((button) => button.setButtonText(t('cycles.recurringRollover.keep')).onClick(() => this.choose('keep')));
+		if (this.cycle) actions.addButton((button) => button.setButtonText(t('cycles.recurringRollover.remove')).onClick(() => this.choose('remove')));
+		actions.addButton((button) => button.setButtonText(t('cycles.recurringRollover.rollover')).setCta().onClick(() => this.choose('rollover')));
 	}
 
 	/** Treats dismissal as keeping the current assignment. */

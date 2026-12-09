@@ -41,6 +41,11 @@ export interface CycleSnapshotRecurringCompletion {
 export function loadCycleSnapshotRecurringCompletions(app: App, cycle: TFile): CycleSnapshotRecurringCompletion[] {
 	const snapshot = resolveSnapshotFile(app, cycle);
 	const value: unknown = snapshot ? getFrontmatter(app, snapshot)?.completedRecurringInstances : undefined;
+	return parseRecurringCompletions(value);
+}
+
+/** Validates persisted history from cached or freshly read frontmatter. */
+function parseRecurringCompletions(value: unknown): CycleSnapshotRecurringCompletion[] {
 	if (!Array.isArray(value)) return [];
 	return value.filter((item): item is CycleSnapshotRecurringCompletion => {
 		if (!item || typeof item !== 'object') return false;
@@ -65,6 +70,9 @@ export function getCompletedRecurringInstances(progress: ProjectProgress): Cycle
 
 /** Captures immutable cycle membership and chart data before rollover mutates task projects. */
 export class CycleSnapshotService {
+	private readonly pendingHistory = new WeakMap<TFile, Promise<void>>();
+	private readonly createdSnapshots = new WeakMap<TFile, TFile>();
+
 	constructor(private readonly app: App, private readonly plugin: TaskNotesViewsPlugin) {}
 
 	/** Marks a cycle closed and optionally creates its first immutable progress snapshot. */
@@ -86,23 +94,30 @@ export class CycleSnapshotService {
 		return snapshot;
 	}
 
-	/** Records completed recurring occurrences before their parent task leaves an active cycle. */
-	async snapshotRecurringTaskRemoval(cycle: TFile, task: TaskNotesTask, overdue?: Pick<CycleSnapshotRecurringCompletion, 'occurrenceDate' | 'completedDate'>): Promise<void> {
-		const progress = await loadLiveProjectProgress(this.app, cycle, this.plugin.settings);
-		if (!progress) throw new Error(`Could not calculate progress for ${cycle.path} before removing a recurring task.`);
-		const history = getCompletedRecurringInstances(progress).filter((item) => item.pathAtClose === task.path);
-		if (overdue) {
-			// Live projection only has the scheduled instance date. Record the event's completion date before moving the parent.
-			const { task: link, titleAtClose } = this.snapshotTask(task);
-			history.push({ ...overdue, task: link, pathAtClose: task.path, titleAtClose, scopeAtClose: getScope(task, this.plugin.settings.scopeProperty) });
+	/** Records the event's actual completion date without depending on live project membership or estimates. */
+	async snapshotRecurringCompletion(cycle: TFile, task: TaskNotesTask, dates: Pick<CycleSnapshotRecurringCompletion, 'occurrenceDate' | 'completedDate'>): Promise<void> {
+		const { task: link, titleAtClose } = this.snapshotTask(task);
+		const completion = { ...dates, task: link, pathAtClose: task.path, titleAtClose, scopeAtClose: getScope(task, this.plugin.settings.scopeProperty) };
+		// Serialize completions for the same cycle so a burst of events shares one snapshot and preserves every row.
+		const previous = this.pendingHistory.get(cycle) ?? Promise.resolve();
+		const pending = previous.catch(() => {}).then(() => this.writeRecurringCompletion(cycle, completion));
+		this.pendingHistory.set(cycle, pending);
+		try {
+			await pending;
+		} finally {
+			if (this.pendingHistory.get(cycle) === pending) this.pendingHistory.delete(cycle);
 		}
-		if (history.length === 0) return;
+	}
+
+	/** Upserts one completion and keeps its Markdown history synchronized with frontmatter. */
+	private async writeRecurringCompletion(cycle: TFile, completion: CycleSnapshotRecurringCompletion): Promise<void> {
 		const existing = this.resolveExistingSnapshot(cycle);
 		if (existing) {
-			const current = loadCycleSnapshotRecurringCompletions(this.app, cycle);
-			const merged = mergeRecurringCompletions(current, history);
+			let merged: CycleSnapshotRecurringCompletion[] = [];
 			await this.app.fileManager.processFrontMatter(existing, (frontmatter) => {
-				(frontmatter as Record<string, unknown>).completedRecurringInstances = merged;
+				const properties = frontmatter as Record<string, unknown>;
+				merged = mergeRecurringCompletions(parseRecurringCompletions(properties.completedRecurringInstances), [completion]);
+				properties.completedRecurringInstances = merged;
 			});
 			// Keep the readable list synchronized with the frontmatter used by the graph.
 			await this.updateRecurringHistoryBody(existing, merged);
@@ -112,14 +127,15 @@ export class CycleSnapshotService {
 		await this.ensureSnapshotFolder(path);
 		const properties: Record<string, unknown> = {
 			type: 'cycle-snapshot', schemaVersion: SNAPSHOT_SCHEMA_VERSION, cycle: this.toWikilink(cycle),
-			capturedAt: moment().format(), captureReason: 'recurring-task-removal', tasks: [],
-			completedRecurringInstances: history,
+			capturedAt: moment().format(), captureReason: 'recurring-task-completion', tasks: [],
+			completedRecurringInstances: [completion],
 		};
-		const content = `---\n${stringifyYaml(properties).trimEnd()}\n---\n\n# ${cycle.basename} snapshot\n\n## Completed recurring instances\n\n${this.buildRecurringRows(history).join('\n')}`;
+		const content = `---\n${stringifyYaml(properties).trimEnd()}\n---\n\n# ${cycle.basename} snapshot\n\n## Completed recurring instances\n\n${this.buildRecurringRows([completion]).join('\n')}`;
 		const snapshot = await this.app.vault.create(path, content);
 		await this.app.fileManager.processFrontMatter(cycle, (frontmatter) => {
 			(frontmatter as Record<string, unknown>).cycleSnapshot = this.toWikilink(snapshot);
 		});
+		this.createdSnapshots.set(cycle, snapshot);
 	}
 
 	/** Creates a companion Markdown note containing versioned task facts and precomputed progress points. */
@@ -154,7 +170,7 @@ export class CycleSnapshotService {
 		const liveProgress = await loadLiveProjectProgress(this.app, cycle, this.plugin.settings);
 		if (!liveProgress) throw new Error(`Could not calculate progress for ${cycle.path} before closing it.`);
 		const tasks = await this.loadProjectTasks(cycle);
-		const history = mergeRecurringCompletions(loadCycleSnapshotRecurringCompletions(this.app, cycle), getCompletedRecurringInstances(liveProgress));
+		const history = mergeRecurringCompletions(getCompletedRecurringInstances(liveProgress), loadCycleSnapshotRecurringCompletions(this.app, cycle));
 		const progress = mergeCycleSnapshotRecurringProgress(liveProgress, history, this.plugin.settings.countWeekends);
 		await this.app.fileManager.processFrontMatter(snapshot, (frontmatter) => {
 			const properties = frontmatter as Record<string, unknown>;
@@ -233,7 +249,9 @@ export class CycleSnapshotService {
 
 	/** Resolves the linked snapshot already recorded on the cycle, if any. */
 	private resolveExistingSnapshot(cycle: TFile): TFile | null {
-		return resolveSnapshotFile(this.app, cycle);
+		const created = this.createdSnapshots.get(cycle);
+		return resolveSnapshotFile(this.app, cycle) ??
+			(created && this.app.vault.getAbstractFileByPath(created.path) === created ? created : null);
 	}
 
 	/** Chooses a non-destructive snapshot filename beside the cycle project. */

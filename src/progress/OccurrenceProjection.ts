@@ -7,6 +7,7 @@ export interface ProgressWorkItem {
 	taskPath?: string;
 	recurring?: boolean;
 	recurrenceDate?: string;
+	recurrenceParentPath?: string;
 	scheduledDate?: string;
 	startedDate?: string;
 	completedDate?: string;
@@ -124,6 +125,7 @@ function projectRecurringParent(
 				taskPath: occurrence.path,
 				recurring: true,
 				recurrenceDate: occurrenceDate,
+				recurrenceParentPath: parent.path,
 				scheduledDate: getDate(occurrence, options.taskScheduledProperty),
 				startedDate: started ? getDate(occurrence, options.taskStartProperty) ?? completionDate : undefined,
 				completedDate: completionDate,

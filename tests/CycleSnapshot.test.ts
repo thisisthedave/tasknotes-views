@@ -72,7 +72,7 @@ describe('mergeCycleSnapshotRecurringProgress', () => {
 		};
 		const merged = mergeCycleSnapshotRecurringProgress(live, [{
 			task: '[[Tasks/Weekly review]]', pathAtClose: 'Tasks/Weekly review.md', titleAtClose: 'Weekly review',
-			occurrenceDate: '2026-08-10', completedDate: '2026-08-10', scopeAtClose: 10,
+			occurrenceDate: '2026-08-10', completedDate: '2026-08-11', scopeAtClose: 10,
 		}, {
 			task: '[[Tasks/Monthly review]]', pathAtClose: 'Tasks/Monthly review.md', titleAtClose: 'Monthly review',
 			occurrenceDate: '2026-07-28', completedDate: '2026-08-04', scopeAtClose: 5,
@@ -80,6 +80,8 @@ describe('mergeCycleSnapshotRecurringProgress', () => {
 		expect(merged.scope).toBe(15);
 		expect(merged.completed).toBe(15);
 		expect(merged.points.find((point) => point.date === '2026-08-04')?.completed).toBe(5);
+		expect(merged.points.find((point) => point.date === '2026-08-10')?.completed).toBe(5);
+		expect(merged.points.find((point) => point.date === '2026-08-11')?.completed).toBe(15);
 		expect(merged.workItems).toHaveLength(2);
 	});
 });
