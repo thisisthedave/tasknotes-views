@@ -1,6 +1,7 @@
 import { App, moment as obsidianMoment, normalizePath, TFile } from 'obsidian';
 import type Moment from 'moment';
 import TaskNotesViewsPlugin from '../main';
+import type { CycleNoteOpenMode } from '../settings';
 import { getTaskNotesApi } from '../tasknotes/TaskNotesApi';
 import { getCycleNumber, renderCycleRelativePath } from './CycleNaming';
 import { CycleDateRange, getCycleDateRange, getNextCycleDateRange, isDateInCycleRange } from './CycleSchedule';
@@ -15,6 +16,7 @@ interface TemplaterPluginShape {
 export interface CreateCycleOptions {
 	range?: CycleDateRange;
 	cycleNumber?: number;
+	openIn?: CycleNoteOpenMode;
 }
 
 /** Describes the existing or not-yet-created cycle that contains a target calendar date. */
@@ -115,7 +117,7 @@ export class CycleProjectService {
 	/** Resolves a confirmed destination, repairing a legacy filename through Obsidian's link-aware rename. */
 	async resolveCycleDestination(destination: CycleDestination): Promise<TFile> {
 		const { file, renameTo, range, cycleNumber } = destination;
-		if (!file) return this.createCycle({ range, cycleNumber });
+		if (!file) return this.createCycle({ range, cycleNumber, openIn: this.plugin.settings.openCycleAfterRollover });
 		if (renameTo && file.path !== renameTo) {
 			await this.ensureParentFolders(renameTo);
 			if (this.app.vault.getAbstractFileByPath(renameTo)) throw new Error(`Cycle rename destination already exists: ${renameTo}`);
@@ -188,8 +190,15 @@ export class CycleProjectService {
 			properties[this.plugin.settings.projectStartProperty] = range.startDate;
 			properties[this.plugin.settings.projectEndProperty] = range.endDate;
 		});
-		await this.app.workspace.getLeaf(false).openFile(file);
+		await this.openCycleNote(file, options.openIn ?? 'same-tab');
 		return file;
+	}
+
+	/** Opens a cycle note using the caller's chosen tab behavior. */
+	async openCycleNote(file: TFile, mode: CycleNoteOpenMode): Promise<void> {
+		// Rollover can create a note without interrupting the current workspace.
+		if (mode === 'none') return;
+		await this.app.workspace.getLeaf(mode === 'same-tab' ? false : 'tab').openFile(file);
 	}
 
 	/** Creates every missing directory segment for a prospective cycle note. */

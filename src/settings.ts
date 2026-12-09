@@ -19,10 +19,14 @@ export interface TaskNotesViewsSettings {
 	cycleDurationWeeks: number;
 	cycleTaskRollover: boolean;
 	recurringTaskRollover: boolean;
+	openCycleAfterRollover: CycleNoteOpenMode;
 	snapshotCycleProgressOnClose: boolean;
 }
 
 export type CycleStartDay = 'current' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday';
+
+/** Controls where a newly created cycle note opens. */
+export type CycleNoteOpenMode = 'none' | 'new-tab' | 'same-tab';
 
 export const DEFAULT_SETTINGS: TaskNotesViewsSettings = {
 	projectStartProperty: 'scheduled',
@@ -42,6 +46,7 @@ export const DEFAULT_SETTINGS: TaskNotesViewsSettings = {
 	cycleDurationWeeks: 2,
 	cycleTaskRollover: false,
 	recurringTaskRollover: true,
+	openCycleAfterRollover: 'new-tab',
 	snapshotCycleProgressOnClose: true,
 };
 
@@ -151,6 +156,18 @@ export class TaskNotesViewsSettingTab extends PluginSettingTab {
 					control: { type: 'toggle', key: 'recurringTaskRollover', defaultValue: DEFAULT_SETTINGS.recurringTaskRollover },
 				},
 				{
+					name: t('settings.cycles.openAfterRollover.name'),
+					desc: t('settings.cycles.openAfterRollover.description'),
+					control: {
+						type: 'dropdown', key: 'openCycleAfterRollover', defaultValue: DEFAULT_SETTINGS.openCycleAfterRollover,
+						options: {
+							none: t('settings.cycles.openAfterRollover.options.none'),
+							'new-tab': t('settings.cycles.openAfterRollover.options.newTab'),
+							'same-tab': t('settings.cycles.openAfterRollover.options.sameTab'),
+						},
+					},
+				},
+				{
 					name: t('settings.cycles.snapshotOnClose.name'),
 					desc: t('settings.cycles.snapshotOnClose.description'),
 					control: { type: 'toggle', key: 'snapshotCycleProgressOnClose', defaultValue: DEFAULT_SETTINGS.snapshotCycleProgressOnClose },
@@ -170,6 +187,7 @@ export class TaskNotesViewsSettingTab extends PluginSettingTab {
 		const settingKey = key as SettingsKey;
 		const defaultValue = DEFAULT_SETTINGS[settingKey];
 		if (typeof value !== typeof defaultValue) return;
+		if (settingKey === 'openCycleAfterRollover' && value !== 'none' && value !== 'new-tab' && value !== 'same-tab') return;
 		this.taskNotesViewsPlugin.settings = { ...this.taskNotesViewsPlugin.settings, [settingKey]: value };
 		await this.taskNotesViewsPlugin.saveSettings();
 	}

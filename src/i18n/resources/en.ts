@@ -71,6 +71,15 @@ export const en = {
 				name: 'Recurring task rollover',
 				description: 'Offer to roll over a completed recurring task when its next occurrence is in a cycle it is not assigned to.',
 			},
+			openAfterRollover: {
+				name: 'Open cycle note after rollover',
+				description: 'Choose how to open a cycle note created during task rollover.',
+				options: {
+					none: 'Do not open',
+					newTab: 'Open in a new tab',
+					sameTab: 'Open in the same tab',
+				},
+			},
 			snapshotOnClose: {
 				name: 'Snapshot cycle progress on close',
 				description: 'Save immutable task membership and chart data before rollover changes project assignments.',

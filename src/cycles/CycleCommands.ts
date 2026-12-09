@@ -26,12 +26,17 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 		callback: async () => {
 			try {
 				const inferred = projects.inferNextCycle();
-				const created = await projects.createCycle(inferred);
+				const previous = plugin.settings.cycleTaskRollover ? inferred.previousProject : null;
+				// Wait for the rollover decision before choosing how to open the new note.
+				const created = await projects.createCycle({ ...inferred, openIn: previous ? 'none' : 'same-tab' });
 				let moved = 0;
-				if (plugin.settings.cycleTaskRollover && inferred.previousProject &&
-					await promptToConfirmRollover(plugin, inferred.previousProject, created)) {
-					await snapshots.closeCycle(inferred.previousProject, 'automatic-rollover');
-					moved = await rollover.rollover(inferred.previousProject, created);
+				if (previous) {
+					const confirmed = await promptToConfirmRollover(plugin, previous, created);
+					if (confirmed) {
+						await snapshots.closeCycle(previous, 'automatic-rollover');
+						moved = await rollover.rollover(previous, created);
+					}
+					await projects.openCycleNote(created, confirmed ? plugin.settings.openCycleAfterRollover : 'same-tab');
 				}
 				new Notice(moved > 0
 					? translate('cycles.notices.createdAndRolledOver', { cycleName: created.basename, count: moved, taskLabel: translate('cycles.notices.tasks') })
@@ -56,7 +61,7 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 				);
 				const existing = projects.findCycleNoteForDate(today, range);
 				if (existing) {
-					await plugin.app.workspace.getLeaf(false).openFile(existing);
+					await projects.openCycleNote(existing, 'same-tab');
 					return;
 				}
 
@@ -263,5 +268,5 @@ async function createAdjacentCycle(
 		? getNextCycleDateRange({ startDate, endDate }, plugin.settings.cycleDurationWeeks)
 		: projects.inferNextCycle().range;
 	// Creation is deliberately non-recursive: this command owns the one explicit rollover operation.
-	return projects.createCycle({ range, cycleNumber: number });
+	return projects.createCycle({ range, cycleNumber: number, openIn: plugin.settings.openCycleAfterRollover });
 }

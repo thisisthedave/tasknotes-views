@@ -1,7 +1,7 @@
 import { TFile, type App } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import { RecurringCycleRolloverService } from '../src/cycles/RecurringCycleRolloverService';
-import { DEFAULT_SETTINGS } from '../src/settings';
+import { DEFAULT_SETTINGS, type CycleNoteOpenMode } from '../src/settings';
 import type { TaskNotesTask } from '../src/tasknotes/TaskNotesApi';
 
 vi.mock('obsidian', async (importOriginal) => {
@@ -53,6 +53,7 @@ function setupCompletion(recurrence: string, nextScheduled: string, options: {
 	occurrenceDate?: string;
 	projects?: string[];
 	prompts?: boolean;
+	openIn?: CycleNoteOpenMode;
 } = {}) {
 	const { yearBoundary = false } = options;
 	const current = Object.assign(new TFile(), { path: yearBoundary ? 'Cycles/2026-Week-50.md' : 'Cycles/2026-Week-49.md' });
@@ -70,6 +71,8 @@ function setupCompletion(recurrence: string, nextScheduled: string, options: {
 	const create = vi.fn((path: string, _content: string) => Object.assign(new TFile(), { path }));
 	const update = vi.fn();
 	const renameFile = vi.fn((file: TFile, path: string) => { file.path = path; });
+	const openFile = vi.fn();
+	const getLeaf = vi.fn(() => ({ openFile }));
 	const api = {
 		apiVersion: 1, hasCapability: () => true,
 		catalog: { statuses: () => [] },
@@ -87,18 +90,18 @@ function setupCompletion(recurrence: string, nextScheduled: string, options: {
 			getFirstLinkpathDest: (path: string) => [...dates.keys()].find((file) => file.path === `${path}.md`),
 		},
 		fileManager: { processFrontMatter: vi.fn(), renameFile },
-		workspace: { getLeaf: () => ({ openFile: vi.fn() }) },
+		workspace: { getLeaf },
 		plugins: { getPlugin: () => ({ api }) },
 	} as unknown as App;
 	const translate = vi.fn((key: string) => key);
 	const plugin = {
 		settings: {
 			...DEFAULT_SETTINGS, cycleNameFormat: 'YYYY-[Week]-ww', cycleProjectFolder: 'Cycles', cycleDurationWeeks: 1,
-			recurringTaskRollover: options.prompts ?? true,
+			recurringTaskRollover: options.prompts ?? true, openCycleAfterRollover: options.openIn ?? DEFAULT_SETTINGS.openCycleAfterRollover,
 		},
 		i18n: { translate },
 	} as unknown as ConstructorParameters<typeof RecurringCycleRolloverService>[1];
-	return { service: new RecurringCycleRolloverService(app, plugin), before, after, create, update, renameFile, destination, translate };
+	return { service: new RecurringCycleRolloverService(app, plugin), before, after, create, update, renameFile, destination, translate, getLeaf, openFile };
 }
 
 describe('recurring cycle rollover', () => {
@@ -116,13 +119,14 @@ describe('recurring cycle rollover', () => {
 	});
 
 	it('snapshots the overdue occurrence in its assigned cycle before moving to the next recurrence', async () => {
-		const { service, before, after, create, update } = setupCompletion('DTSTART:20261123;FREQ=WEEKLY;INTERVAL=2', '2026-12-07');
+		const { service, before, after, create, update, getLeaf } = setupCompletion('DTSTART:20261123;FREQ=WEEKLY;INTERVAL=2', '2026-12-07');
 		await service.handleCompletion({ timestamp: '2026-12-02T12:00:00Z', before, after });
 		expect(create).toHaveBeenCalledWith('Cycle snapshots/2026-Week-49 snapshot.md', expect.stringContaining(
 			'"occurrenceDate":"2026-11-23","completedDate":"2026-12-02"',
 		));
 		expect(update).toHaveBeenCalledWith('Tasks/Recycling.md', { projects: ['[[Cycles/2026-Week-50]]', '[[Home]]'] });
 		expect(create.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0] ?? 0);
+		expect(getLeaf).not.toHaveBeenCalled();
 	});
 
 	it('credits a completion even when the next occurrence is already in the assigned cycle', async () => {
@@ -133,15 +137,26 @@ describe('recurring cycle rollover', () => {
 		expect(update).not.toHaveBeenCalled();
 	});
 
-	it('credits the early annual completion to Week 50 and rolls over to the 2027 occurrence', async () => {
-		const { service, before, after, create, update } = setupCompletion('DTSTART:20261221;FREQ=YEARLY', '2027-12-21',
-			{ yearBoundary: true, occurrenceDate: '2026-12-21' });
+	it.each([
+		{ label: 'the default new tab', openIn: undefined, leaf: 'tab' },
+		{ label: 'the same tab', openIn: 'same-tab', leaf: false },
+		{ label: 'no tab', openIn: 'none', leaf: null },
+	] as const)('credits the early annual completion and rolls over with $label', async ({ openIn, leaf }) => {
+		const { service, before, after, create, update, getLeaf, openFile } = setupCompletion('DTSTART:20261221;FREQ=YEARLY', '2027-12-21',
+			{ yearBoundary: true, occurrenceDate: '2026-12-21', openIn });
 		await service.handleCompletion({ timestamp: '2026-12-09T23:27:10Z', before, after });
 		expect(create).toHaveBeenCalledWith('Cycle snapshots/2026-Week-50 snapshot.md', expect.stringContaining(
 			'"occurrenceDate":"2026-12-21","completedDate":"2026-12-09"',
 		));
 		expect(create).toHaveBeenCalledWith('Cycles/2027-Week-52.md', '');
 		expect(update).toHaveBeenCalledWith('Tasks/Recycling.md', { projects: ['[[Cycles/2027-Week-52]]', '[[Home]]'] });
+		if (leaf === null) {
+			expect(getLeaf).not.toHaveBeenCalled();
+			expect(openFile).not.toHaveBeenCalled();
+		} else {
+			expect(getLeaf).toHaveBeenCalledExactlyOnceWith(leaf);
+			expect(openFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'Cycles/2027-Week-52.md' }));
+		}
 	});
 
 	it('credits the actual cycle when the task is assigned elsewhere and prompts are disabled', async () => {
