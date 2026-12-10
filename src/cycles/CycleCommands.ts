@@ -10,6 +10,7 @@ import { CycleSnapshotService } from './CycleSnapshotService';
 import { CycleDateRange, getCycleDateRange, getNextCycleDateRange } from './CycleSchedule';
 import { chooseProject, ProjectSuggestion } from './ProjectSuggestModal';
 import { registerCycleAssignmentCommands } from './CycleAssignmentCommands';
+import { chooseCycleCreation } from './CycleCreationModal';
 
 // Obsidian exposes Moment at runtime; this explicit type preserves the safe API boundary for ESLint.
 const moment: typeof Moment = obsidianMoment;
@@ -21,16 +22,34 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 	const rollover = new CycleRolloverService(plugin.app);
 	const snapshots = new CycleSnapshotService(plugin.app, plugin);
 	registerCycleAssignmentCommands(plugin, projects);
+	let creatingCycle = false;
 
 	plugin.addCommand({
 		id: 'create-cycle',
 		name: translate('cycles.commands.create'),
 		callback: async () => {
+			if (creatingCycle) return;
+			creatingCycle = true;
 			try {
 				const inferred = projects.inferNextCycle();
-				const previous = plugin.settings.cycleTaskRollover ? inferred.previousProject : null;
-				// Wait for the rollover decision before choosing how to open the new note.
-				const created = await projects.createCycle({ ...inferred, openIn: previous ? 'none' : 'same-tab' });
+				const choice = await chooseCycleCreation(plugin.app, translate, inferred.range.startDate,
+					plugin.settings.openCycleAfterRollover, (date) => projects.planCycleCreation(date, inferred));
+				if (!choice) return;
+				const plan = projects.planCycleCreation(choice.date, inferred);
+				// Require a fresh confirmation if a file appeared or changed while the dialog was open.
+				if (plan.file !== choice.plan.file || plan.sourcePath !== choice.plan.sourcePath ||
+					plan.action !== choice.plan.action || plan.path !== choice.plan.path ||
+					plan.range.startDate !== choice.plan.range.startDate || plan.range.endDate !== choice.plan.range.endDate) {
+					new Notice(translate('cycles.creation.changed'));
+					return;
+				}
+				if (plan.file) {
+					await projects.repairCycle(plan);
+					await projects.openCycleNote(plan.file, plan.action === 'open' && choice.openIn === 'none' ? 'new-tab' : choice.openIn);
+					return;
+				}
+				const previous = plugin.settings.cycleTaskRollover ? plan.previousProject : null;
+				const created = await projects.createCycle({ ...plan, openIn: 'none' });
 				let moved = 0;
 				if (previous) {
 					const confirmed = await promptToConfirmRollover(plugin, previous, created);
@@ -38,14 +57,16 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 						await snapshots.closeCycle(previous, 'automatic-rollover');
 						moved = await rollover.rollover(previous, created);
 					}
-					await projects.openCycleNote(created, confirmed ? plugin.settings.openCycleAfterRollover : 'same-tab');
 				}
+				await projects.openCycleNote(created, choice.openIn);
 				new Notice(moved > 0
 					? translate('cycles.notices.createdAndRolledOver', { cycleName: created.basename, count: moved, taskLabel: translate('cycles.notices.tasks') })
 					: translate('cycles.notices.created', { cycleName: created.basename }));
 			} catch (error) {
 				console.error('[TaskNotes Views] Could not create cycle', error);
 				new Notice(translate('cycles.notices.createError'));
+			} finally {
+				creatingCycle = false;
 			}
 		},
 	});

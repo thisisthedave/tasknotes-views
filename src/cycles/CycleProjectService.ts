@@ -28,6 +28,21 @@ export interface CycleDestination {
 	renameTo?: string;
 }
 
+/** Captures the next-cycle defaults used when opening the creation dialog. */
+export interface NextCycle {
+	range: CycleDateRange;
+	cycleNumber: number;
+	previousProject: TFile | null;
+}
+
+/** Describes the exact file and changes shown by a cycle creation preview. */
+export interface CycleCreationPlan extends NextCycle {
+	file: TFile | null;
+	sourcePath: string | null;
+	path: string;
+	action: 'create' | 'rename' | 'renameAndUpdate' | 'update' | 'open';
+}
+
 /** Owns cycle path inference and note creation while keeping command orchestration small. */
 export class CycleProjectService {
 	constructor(private readonly app: App, private readonly plugin: TaskNotesViewsPlugin) {}
@@ -93,6 +108,65 @@ export class CycleProjectService {
 		}, 1);
 		while (this.app.vault.getAbstractFileByPath(this.getCyclePath(range, number))) number += 1;
 		return number;
+	}
+
+	/** Previews the configured cycle for a selected day, including repairs to an existing note. */
+	planCycleCreation(date: string, initial: NextCycle): CycleCreationPlan {
+		const { cycleStartDay, cycleDurationWeeks, cycleNameFormat } = this.plugin.settings;
+		const containing = this.getExistingCycleDestination(date);
+		const selected = moment(date, 'YYYY-MM-DD', true);
+		const anchor = moment(initial.range.startDate, 'YYYY-MM-DD', true);
+		const length = Math.max(1, Math.floor(cycleDurationWeeks)) * 7;
+		const days = selected.diff(anchor, 'days');
+		// Anchor multi-week selections to the inferred schedule so adjacent dates stay in the same cycle.
+		const start = cycleStartDay === 'current' ? containing?.range.startDate ?? date : anchor
+			.add(Math.floor(days / length) * length, 'days').format('YYYY-MM-DD');
+		const storedStartRange = containing && getCycleDateRange(containing.range.startDate, cycleStartDay, cycleDurationWeeks);
+		const range = isDateInCycleRange(date, initial.range) ? initial.range
+			: storedStartRange && storedStartRange.startDate === containing?.range.startDate && isDateInCycleRange(date, storedStartRange)
+				? storedStartRange : getCycleDateRange(start, 'current', cycleDurationWeeks);
+		const numbered = cycleNameFormat.includes('{cycle}');
+		const defaultRange = range === initial.range;
+		const files = this.listCycleFiles();
+		const withSameStart = files.find((file) => this.getStoredCycleRange(file)?.startDate === range.startDate);
+		const namedForDate = numbered ? this.findDatedNumberedCycle(range, files, length) : undefined;
+		const candidate = namedForDate ?? containing?.file ?? withSameStart;
+		const cycleNumber = numbered ? (candidate && getCycleNumber(candidate.path)) ||
+			(defaultRange ? initial.cycleNumber : this.getAvailableCycleNumber(range)) : 1;
+		const path = this.getCyclePath(range, cycleNumber);
+		const configured = this.app.vault.getAbstractFileByPath(path);
+		const file = configured instanceof TFile ? configured : candidate ?? null;
+		const stored = file && this.getStoredCycleRange(file);
+		const datesMatch = stored?.startDate === range.startDate && stored.endDate === range.endDate;
+		const action = !file ? 'create' : file.path !== path ? (datesMatch ? 'rename' : 'renameAndUpdate') : datesMatch ? 'open' : 'update';
+		const dayBefore = moment(range.startDate, 'YYYY-MM-DD', true).subtract(1, 'day').format('YYYY-MM-DD');
+		const previous = defaultRange ? initial.previousProject : this.getExistingCycleDestination(dayBefore)?.file;
+		const previousProject = previous && (defaultRange || this.getStoredCycleRange(previous)?.endDate === dayBefore) ? previous : null;
+		return { range, cycleNumber, previousProject, file, sourcePath: file?.path ?? null, path, action };
+	}
+
+	/** Matches a numbered filename with enough date detail to distinguish it from neighboring cycles. */
+	private findDatedNumberedCycle(range: CycleDateRange, files: TFile[], durationDays: number): TFile | undefined {
+		const start = moment(range.startDate, 'YYYY-MM-DD', true);
+		const before = { ...range, startDate: start.clone().subtract(durationDays, 'days').format('YYYY-MM-DD') };
+		const after = { ...range, startDate: start.add(durationDays, 'days').format('YYYY-MM-DD') };
+		return files.find((file) => {
+			const number = getCycleNumber(file.path);
+			return number !== null && file.path === this.getCyclePath(range, number) &&
+				file.path !== this.getCyclePath(before, number) && file.path !== this.getCyclePath(after, number);
+		});
+	}
+
+	/** Renames or stamps a confirmed existing cycle using Obsidian's link-aware file manager. */
+	async repairCycle(plan: CycleCreationPlan): Promise<void> {
+		const { file, path, range, action } = plan;
+		if (!file) return;
+		if (file.path !== path) {
+			await this.ensureParentFolders(path);
+			if (this.app.vault.getAbstractFileByPath(path)) throw new Error(`Cycle rename destination already exists: ${path}`);
+			await this.app.fileManager.renameFile(file, path);
+		}
+		if (action === 'update' || action === 'renameAndUpdate') await this.writeCycleDates(file, range);
 	}
 
 	/** Resolves today's configured note before falling back to a dated legacy cycle. */
@@ -163,7 +237,7 @@ export class CycleProjectService {
 	 * than the nominal weekday schedule. Consecutive future cycles are skipped so a
 	 * newly created note never begins inside an existing cycle.
 	 */
-	inferNextCycle(today = moment().format('YYYY-MM-DD')): { range: CycleDateRange; cycleNumber: number; previousProject: TFile | null } {
+	inferNextCycle(today = moment().format('YYYY-MM-DD')): NextCycle {
 		const baseRange = getCycleDateRange(today, this.plugin.settings.cycleStartDay, this.plugin.settings.cycleDurationWeeks);
 		const datedCycles = this.listCycleFiles().map((file) => {
 			const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
@@ -215,13 +289,18 @@ export class CycleProjectService {
 		if (templateContent) await this.runTemplater(file);
 
 		// Cycle dates are stamped after template expansion so a template cannot silently override the schedule.
+		await this.writeCycleDates(file, range);
+		await this.openCycleNote(file, options.openIn ?? 'same-tab');
+		return file;
+	}
+
+	/** Writes the configured project date properties without changing other frontmatter. */
+	private async writeCycleDates(file: TFile, range: CycleDateRange): Promise<void> {
 		await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
 			const properties = frontmatter as Record<string, unknown>;
 			properties[this.plugin.settings.projectStartProperty] = range.startDate;
 			properties[this.plugin.settings.projectEndProperty] = range.endDate;
 		});
-		await this.openCycleNote(file, options.openIn ?? 'same-tab');
-		return file;
 	}
 
 	/** Opens a cycle note using the caller's chosen tab behavior. */

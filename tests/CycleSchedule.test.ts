@@ -120,6 +120,49 @@ describe('cycle project inference', () => {
 	});
 });
 
+describe('cycle creation preview', () => {
+	const initial = {
+		range: { startDate: '2026-08-17', endDate: '2026-08-30' },
+		cycleNumber: 4,
+		previousProject: null,
+	};
+
+	it('keeps the inferred default and selects a whole adjacent two-week cycle', () => {
+		const service = createCycleService([]);
+		expect(service.planCycleCreation('2026-08-17', initial)).toMatchObject({
+			action: 'create', path: '2026-Cycle-4.md', range: initial.range,
+		});
+		expect(service.planCycleCreation('2026-09-09', initial)).toMatchObject({
+			action: 'create', range: { startDate: '2026-08-31', endDate: '2026-09-13' },
+		});
+	});
+
+	it.each([
+		{ path: '2026-Week-34.md', startDate: '2026-08-17', endDate: '2026-08-30', action: 'open' },
+		{ path: '2026-Week-34.md', startDate: '', endDate: '', action: 'update' },
+		{ path: '2026-Cycle-4.md', startDate: '2026-08-17', endDate: '2026-08-30', action: 'rename' },
+		{ path: '2026-Cycle-4.md', startDate: '2026-08-17', endDate: '2026-08-18', action: 'renameAndUpdate' },
+	])('previews $action for $path with stored dates $startDate through $endDate', ({ action, ...cycle }) => {
+		const service = createCycleService([cycle], 'YYYY-[Week]-WW');
+		expect(service.planCycleCreation('2026-08-24', initial)).toMatchObject({
+			action, path: '2026-Week-34.md', file: { path: cycle.path }, range: initial.range,
+		});
+	});
+
+	it('preserves a valid stored cycle start on a different week from the inferred two-week schedule', () => {
+		const path = '2026-Week-31.md';
+		const range = { startDate: '2026-07-27', endDate: '2026-08-09' };
+		const service = createCycleService([{ path, ...range }], 'YYYY-[Week]-WW');
+		expect(service.planCycleCreation('2026-08-04', initial)).toMatchObject({ action: 'open', path, range });
+	});
+
+	it('finds a numbered note with missing dates when its path identifies the selected range', () => {
+		const path = '2026-08-31-Cycle-5.md';
+		const service = createCycleService([{ path, startDate: '', endDate: '' }], 'YYYY-MM-DD-[Cycle]-{cycle}');
+		expect(service.planCycleCreation('2026-09-02', initial)).toMatchObject({ action: 'update', path, file: { path } });
+	});
+});
+
 describe('cycle naming', () => {
 	it('uses the ISO week year for ISO week numbers', () => {
 		expect(renderCycleRelativePath('YYYY-[Week]-WW', '2027-01-01', 1)).toBe('2026-Week-53');

@@ -126,6 +126,41 @@
 	margin-top: 0.5rem;
 }
 
+.tasknotes-views-cycle-date,
+.tasknotes-views-cycle-calendar-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	margin-bottom: 0.75rem;
+}
+
+.tasknotes-views-cycle-calendar {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	gap: 0.15rem;
+	text-align: center;
+}
+
+.tasknotes-views-cycle-calendar button {
+	min-width: 0;
+	padding: 0.25rem;
+	box-shadow: none;
+}
+
+.tasknotes-views-cycle-calendar .is-outside-month {
+	color: var(--text-muted);
+}
+
+.tasknotes-views-cycle-calendar .is-in-cycle {
+	background: var(--text-selection);
+}
+
+.tasknotes-views-cycle-calendar [aria-pressed="true"] {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
 @media (max-width: 600px) {
 	.tasknotes-views-cycle-progress__heading {
 		align-items: flex-start;
