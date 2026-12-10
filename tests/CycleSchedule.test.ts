@@ -53,6 +53,18 @@ function createCycleService(cycles: Array<{ path: string; startDate: string; end
 }
 
 describe('cycle project inference', () => {
+	it('allocates a missing assignment cycle without reusing another range’s path', () => {
+		const service = createCycleService([
+			{ path: '2026-Cycle-1.md', startDate: '2026-08-03', endDate: '2026-08-16' },
+		]);
+		expect(service.planAssignment('2026-08-18')).toMatchObject({ file: null, cycleNumber: 2, name: '2026-Cycle-2' });
+	});
+
+	it('recognizes configured cycle names without a numeric suffix', () => {
+		const path = 'Cycle-2026-08-03-Monday.md';
+		const service = createCycleService([{ path, startDate: '2026-08-03', endDate: '2026-08-16' }], '[Cycle]-YYYY-MM-DD-dddd');
+		expect(service.planAssignment('2026-08-12').file?.path).toBe(path);
+	});
 	it('plans the new week-year destination even when last year has a week 01 note', () => {
 		const current = Object.assign(new TFile(), { path: 'journal/2026/11-November/2026-Week-49.md' });
 		const service = createCycleService([

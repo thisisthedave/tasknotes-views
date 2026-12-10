@@ -9,6 +9,7 @@ import { CycleRolloverService } from './CycleRolloverService';
 import { CycleSnapshotService } from './CycleSnapshotService';
 import { CycleDateRange, getCycleDateRange, getNextCycleDateRange } from './CycleSchedule';
 import { chooseProject, ProjectSuggestion } from './ProjectSuggestModal';
+import { registerCycleAssignmentCommands } from './CycleAssignmentCommands';
 
 // Obsidian exposes Moment at runtime; this explicit type preserves the safe API boundary for ESLint.
 const moment: typeof Moment = obsidianMoment;
@@ -19,6 +20,7 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 	const projects = new CycleProjectService(plugin.app, plugin);
 	const rollover = new CycleRolloverService(plugin.app);
 	const snapshots = new CycleSnapshotService(plugin.app, plugin);
+	registerCycleAssignmentCommands(plugin, projects);
 
 	plugin.addCommand({
 		id: 'create-cycle',

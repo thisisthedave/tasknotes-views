@@ -44,8 +44,21 @@ export class CycleProjectService {
 	/** Lists cycle-like Markdown files under the configured root. */
 	listCycleFiles(): TFile[] {
 		const folder = this.getCycleFolder();
-		return this.app.vault.getMarkdownFiles().filter((file) =>
-			(!folder || file.path.startsWith(`${folder}/`)) && getCycleNumber(file.path) !== null);
+		return this.app.vault.getMarkdownFiles().filter((file) => {
+			if (folder && !file.path.startsWith(`${folder}/`)) return false;
+			if (getCycleNumber(file.path) !== null) return true;
+			const range = this.getStoredCycleRange(file);
+			return Boolean(range && file.path === this.getCyclePath(range, 1));
+		});
+	}
+
+	/** Reads a cycle's configured dates when both properties contain calendar dates. */
+	getStoredCycleRange(file: TFile): CycleDateRange | null {
+		const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+		const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
+		const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
+		return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)
+			? { startDate, endDate } : null;
 	}
 
 	/** Finds the existing cycle whose configured project dates inclusively contain an ISO calendar date. */
@@ -56,13 +69,30 @@ export class CycleProjectService {
 	/** Reads each stored cycle whose frontmatter dates contain the requested day. */
 	private getCyclesContainingDate(date: string): Array<{ file: TFile; range: CycleDateRange }> {
 		return this.listCycleFiles().flatMap((file) => {
-			const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
-			const startDate = String(frontmatter?.[this.plugin.settings.projectStartProperty] ?? '');
-			const endDate = String(frontmatter?.[this.plugin.settings.projectEndProperty] ?? '');
-			const range = { startDate, endDate };
-			return /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate) &&
-				isDateInCycleRange(date, range) ? [{ file, range }] : [];
+			const range = this.getStoredCycleRange(file);
+			return range && isDateInCycleRange(date, range) ? [{ file, range }] : [];
 		});
+	}
+
+	/** Plans an assignment without renaming an existing cycle or reusing a numbered note for another range. */
+	planAssignment(date: string): CycleDestination {
+		const range = getCycleDateRange(date, this.plugin.settings.cycleStartDay, this.plugin.settings.cycleDurationWeeks);
+		const existing = this.findCycleNoteForDate(date, range);
+		const cycleNumber = existing ? getCycleNumber(existing.path) ?? 1 : this.getAvailableCycleNumber(range);
+		const path = this.getCyclePath(range, cycleNumber);
+		return { file: existing, range, cycleNumber, name: existing?.basename ?? path.split('/').at(-1)?.replace(/\.md$/i, '') ?? path };
+	}
+
+	/** Allocates a sequence number after the known annual cycles, skipping occupied paths. */
+	getAvailableCycleNumber(range: CycleDateRange): number {
+		if (!this.plugin.settings.cycleNameFormat.includes('{cycle}')) return 1;
+		const year = range.startDate.slice(0, 4);
+		let number = this.listCycleFiles().reduce((next, file) => {
+			const stored = this.getStoredCycleRange(file);
+			return stored?.startDate.startsWith(`${year}-`) ? Math.max(next, (getCycleNumber(file.path) ?? 0) + 1) : next;
+		}, 1);
+		while (this.app.vault.getAbstractFileByPath(this.getCyclePath(range, number))) number += 1;
+		return number;
 	}
 
 	/** Resolves today's configured note before falling back to a dated legacy cycle. */

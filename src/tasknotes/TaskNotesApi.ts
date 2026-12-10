@@ -48,6 +48,7 @@ interface TaskNotesApiShape {
 		}): Promise<{ tasks: TaskNotesTask[] }>;
 	};
 	tasks: {
+		get(path: string): Promise<TaskNotesTask | null>;
 		list(): Promise<TaskNotesTask[]>;
 		update(path: string, patch: Partial<TaskNotesTask>): Promise<TaskNotesTask>;
 	};
