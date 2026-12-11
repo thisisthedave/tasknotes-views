@@ -63,6 +63,15 @@ export const en = {
 				name: 'Cycle duration',
 				description: 'Number of weeks in each cycle.',
 			},
+			scheduledAssignment: {
+				name: 'Assign tasks by scheduled date',
+				description: 'Assign one-time tasks to the cycle containing their scheduled date. Confirm before moving a task to another cycle or creating a cycle.',
+				options: {
+					none: 'Do not auto-assign',
+					onCreate: 'When tasks are created',
+					onScheduleChange: 'When tasks are created or rescheduled',
+				},
+			},
 			rollover: {
 				name: 'Cycle task rollover',
 				description: 'Automatically move eligible incomplete tasks when creating the next cycle.',
@@ -148,9 +157,9 @@ export const en = {
 			pickDue: 'Choose a due date',
 			assign: 'Use date',
 			changeTitle: 'Change task cycle?',
-			changeDescription: 'Move the task from {previous} to {next}?',
+			changeDescription: 'Move “{task}” from {previous} to {next}?',
 			change: 'Change cycle',
-			createDescription: 'Create {cycle} for {startDate} to {endDate} and assign the task to it?',
+			createDescription: 'Create {cycle} for {startDate} to {endDate} and assign “{task}” to it?',
 			assigned: 'Task assigned to {cycle}.',
 			taskChanged: 'The task changed during assignment. Run the command again to use its latest values.',
 			taskNotesRequired: 'Enable a version of TaskNotes with task read and write support to assign a cycle.',

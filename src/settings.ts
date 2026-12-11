@@ -17,6 +17,7 @@ export interface TaskNotesViewsSettings {
 	cycleProjectFolder: string;
 	cycleStartDay: CycleStartDay;
 	cycleDurationWeeks: number;
+	scheduledCycleAssignment: ScheduledCycleAssignmentMode;
 	cycleTaskRollover: boolean;
 	recurringTaskRollover: boolean;
 	openCycleAfterRollover: CycleNoteOpenMode;
@@ -27,6 +28,9 @@ export type CycleStartDay = 'current' | 'monday' | 'tuesday' | 'wednesday' | 'th
 
 /** Controls where a newly created cycle note opens. */
 export type CycleNoteOpenMode = 'none' | 'new-tab' | 'same-tab';
+
+/** Controls when a one-time task is assigned to the cycle containing its scheduled date. */
+export type ScheduledCycleAssignmentMode = 'none' | 'on-create' | 'on-schedule-change';
 
 export const DEFAULT_SETTINGS: TaskNotesViewsSettings = {
 	projectStartProperty: 'scheduled',
@@ -44,6 +48,7 @@ export const DEFAULT_SETTINGS: TaskNotesViewsSettings = {
 	cycleProjectFolder: '',
 	cycleStartDay: 'monday',
 	cycleDurationWeeks: 2,
+	scheduledCycleAssignment: 'none',
 	cycleTaskRollover: false,
 	recurringTaskRollover: true,
 	openCycleAfterRollover: 'new-tab',
@@ -146,6 +151,18 @@ export class TaskNotesViewsSettingTab extends PluginSettingTab {
 					control: { type: 'number', key: 'cycleDurationWeeks', defaultValue: DEFAULT_SETTINGS.cycleDurationWeeks, min: 1, max: 52, step: 1 },
 				},
 				{
+					name: t('settings.cycles.scheduledAssignment.name'),
+					desc: t('settings.cycles.scheduledAssignment.description'),
+					control: {
+						type: 'dropdown', key: 'scheduledCycleAssignment', defaultValue: DEFAULT_SETTINGS.scheduledCycleAssignment,
+						options: {
+							none: t('settings.cycles.scheduledAssignment.options.none'),
+							'on-create': t('settings.cycles.scheduledAssignment.options.onCreate'),
+							'on-schedule-change': t('settings.cycles.scheduledAssignment.options.onScheduleChange'),
+						},
+					},
+				},
+				{
 					name: t('settings.cycles.rollover.name'),
 					desc: t('settings.cycles.rollover.description'),
 					control: { type: 'toggle', key: 'cycleTaskRollover', defaultValue: DEFAULT_SETTINGS.cycleTaskRollover },
@@ -188,6 +205,7 @@ export class TaskNotesViewsSettingTab extends PluginSettingTab {
 		const defaultValue = DEFAULT_SETTINGS[settingKey];
 		if (typeof value !== typeof defaultValue) return;
 		if (settingKey === 'openCycleAfterRollover' && value !== 'none' && value !== 'new-tab' && value !== 'same-tab') return;
+		if (settingKey === 'scheduledCycleAssignment' && value !== 'none' && value !== 'on-create' && value !== 'on-schedule-change') return;
 		this.taskNotesViewsPlugin.settings = { ...this.taskNotesViewsPlugin.settings, [settingKey]: value };
 		await this.taskNotesViewsPlugin.saveSettings();
 	}

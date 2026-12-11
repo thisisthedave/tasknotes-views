@@ -54,8 +54,8 @@ interface TaskNotesApiShape {
 	};
 	settings?: { snapshot(): TaskNotesSettingsSnapshot };
 	events?: {
-		on(event: 'task.updated' | 'settings.changed', handler: (payload: TaskNotesEventPayload) => void): EventRef;
-		on(event: 'recurring.instance.completed', handler: (payload: TaskNotesEventPayload) => void): EventRef;
+		on(event: 'task.created' | 'task.updated' | 'task.scheduled.changed' | 'settings.changed' | 'recurring.instance.completed',
+			handler: (payload: TaskNotesEventPayload) => void): EventRef;
 		off(ref: EventRef): void;
 	};
 }
@@ -74,7 +74,7 @@ export function getTaskNotesApi(app: App): TaskNotesApiShape | null {
 	return api;
 }
 
-/** Resolves TaskNotes API v1 with task-write support for cycle rollover operations. */
+/** Resolves TaskNotes API v1 with task-write support for cycle assignment and rollover. */
 export function getWritableTaskNotesApi(app: App): TaskNotesApiShape | null {
 	const api = getTaskNotesApi(app);
 	return api?.hasCapability('tasks.write') ? api : null;

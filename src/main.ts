@@ -5,6 +5,7 @@ import { createCycleProgressExtension } from './views/CycleProgressEditor';
 import { registerCycleProgressReadingView } from './views/CycleProgressReading';
 import { registerCycleCommands } from './cycles/CycleCommands';
 import { RecurringCycleRolloverService } from './cycles/RecurringCycleRolloverService';
+import { registerScheduledCycleAssignment } from './cycles/ScheduledCycleAssignment';
 import { getTaskNotesApi } from './tasknotes/TaskNotesApi';
 
 /** Registers TaskNotes project progress views and owns settings and lifecycle events. */
@@ -19,6 +20,7 @@ export default class TaskNotesViewsPlugin extends Plugin {
 		this.registerEditorExtension(createCycleProgressExtension(this));
 		registerCycleProgressReadingView(this);
 		registerCycleCommands(this);
+		registerScheduledCycleAssignment(this);
 		const api = getTaskNotesApi(this.app);
 		if (api?.events) {
 			const recurringCycles = new RecurringCycleRolloverService(this.app, this);

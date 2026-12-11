@@ -1,8 +1,9 @@
-import { App, Modal, moment as obsidianMoment, Notice, Setting, TFile } from 'obsidian';
+import { App, moment as obsidianMoment, Notice, TFile } from 'obsidian';
 import type Moment from 'moment';
 import type { Translate } from '../i18n';
 import type TaskNotesViewsPlugin from '../main';
 import { getWritableTaskNotesApi, TaskNotesTask } from '../tasknotes/TaskNotesApi';
+import { confirmTaskCycleAssignment, getAssignedProjectLinks, planTaskCycleAssignment, promptForAssignment } from './CycleAssignment';
 import { CycleProjectService } from './CycleProjectService';
 
 const moment: typeof Moment = obsidianMoment;
@@ -50,7 +51,8 @@ async function assignTaskToCycle(app: App, projects: CycleProjectService, file: 
 	}
 	let task = await api.tasks.get(file.path);
 	if (!task) {
-		if (!await prompt(app, t, t('cycles.assignment.convertTitle'), t('cycles.assignment.convert'), t('cycles.assignment.convertDescription', { note: file.basename }))) return;
+		if (!await promptForAssignment(app, t, t('cycles.assignment.convertTitle'), t('cycles.assignment.convert'),
+			t('cycles.assignment.convertDescription', { note: file.basename }), undefined, signal)) return;
 		if (!await convertCurrentNote(app, file, signal)) return;
 		task = await api.tasks.get(file.path);
 		if (!task) return;
@@ -59,42 +61,27 @@ async function assignTaskToCycle(app: App, projects: CycleProjectService, file: 
 	const storedDate = basis === 'current' ? today : task[basis]?.slice(0, 10);
 	const needsDate = basis !== 'current' && !moment(storedDate ?? '', 'YYYY-MM-DD', true).isValid();
 	const date = needsDate
-		? await prompt(app, t, t(basis === 'due' ? 'cycles.assignment.pickDue' : 'cycles.assignment.pickScheduled'), t('cycles.assignment.assign'), undefined, today)
+		? await promptForAssignment(app, t, t(basis === 'due' ? 'cycles.assignment.pickDue' : 'cycles.assignment.pickScheduled'),
+			t('cycles.assignment.assign'), undefined, today, signal)
 		: storedDate;
 	if (!date || signal.aborted) return;
-	const destination = projects.planAssignment(date);
+	const plan = planTaskCycleAssignment(app, projects, task, date);
+	const { destination } = plan;
 	const initialLinks = task.projects ?? [];
-	const otherCycles = new Set(projects.listCycleFiles().filter((cycle) =>
-		cycle.path !== destination.file?.path && projects.getStoredCycleRange(cycle)).map((cycle) => cycle.path));
-	const assigned = initialLinks.map((link) => resolveProject(app, file.path, link));
-	const otherAssignments = [...new Set(assigned.filter((cycle): cycle is TFile => Boolean(cycle && otherCycles.has(cycle.path))))];
-	if (otherAssignments.length && !await prompt(app, t, t('cycles.assignment.changeTitle'), t('cycles.assignment.change'), t('cycles.assignment.changeDescription', {
-		previous: otherAssignments.map((cycle) => cycle.basename).join(', '), next: destination.name,
-	}))) return;
-	if (!destination.file && !await prompt(app, t, t('cycles.createConfirm.title'), t('cycles.createConfirm.confirm'), t('cycles.assignment.createDescription', {
-		cycle: destination.name, ...destination.range,
-	}))) return;
-	if (signal.aborted) return;
+	if (!await confirmTaskCycleAssignment(app, t, task, plan, signal) || signal.aborted) return;
 	const current = await api.tasks.get(file.path);
 	if (!current || JSON.stringify(current.projects ?? []) !== JSON.stringify(initialLinks) || (basis !== 'current' && current[basis] !== task[basis])) {
 		new Notice(t('cycles.assignment.taskChanged'));
 		return;
 	}
 	const cycle = destination.file ?? await projects.createCycle({ ...destination, openIn: 'none' });
-	const links = initialLinks.filter((_, index) => !otherCycles.has(assigned[index]?.path ?? ''));
-	if (!assigned.some((project) => project?.path === cycle.path)) links.push(`[[${cycle.path.replace(/\.md$/i, '')}]]`);
+	const links = getAssignedProjectLinks(plan, cycle);
 	// Use one TaskNotes update so cancelling any prompt leaves both the picked date and assignment untouched.
 	const patch: Partial<TaskNotesTask> = {};
 	if (needsDate) patch[basis] = date;
 	if (links.length !== initialLinks.length || links.some((link, index) => link !== initialLinks[index])) patch.projects = links;
 	if (Object.keys(patch).length) await api.tasks.update(file.path, patch);
 	new Notice(t('cycles.assignment.assigned', { cycle: cycle.basename }));
-}
-
-/** Resolves TaskNotes project wikilinks, including aliases and headings, in the task's context. */
-function resolveProject(app: App, sourcePath: string, value: string): TFile | null {
-	const path = value.replace(/^\[\[/, '').replace(/\]\]$/, '').split(/[|#]/, 1)[0]?.trim();
-	return path ? app.metadataCache.getFirstLinkpathDest(path, sourcePath) : null;
 }
 
 /** Executes the core command and waits for its editor to close before the caller rechecks task identity. */
@@ -135,42 +122,4 @@ async function convertCurrentNote(app: App, file: TFile, signal: AbortSignal): P
 			finish(false);
 		}
 	});
-}
-
-/** Collects confirmation, or an explicit date when a date input is requested. */
-function prompt(app: App, translate: Translate, title: string, confirm: string, description?: string, date?: string): Promise<string | null> {
-	return new Promise((resolve) => new AssignmentPrompt(app, translate, title, confirm, resolve, description, date).open());
-}
-
-/** Presents a cancellable confirmation and optionally an Obsidian-styled native date field. */
-class AssignmentPrompt extends Modal {
-	private result: string | null = null;
-
-	constructor(app: App, private readonly translate: Translate, private readonly title: string, private readonly confirm: string,
-		private readonly resolve: (value: string | null) => void, private readonly description?: string, private readonly date?: string) { super(app); }
-
-	/** Renders the prompt and permits submission only when a requested date is valid. */
-	onOpen(): void {
-		this.setTitle(this.title);
-		if (this.description) this.contentEl.createEl('p', { text: this.description });
-		const input = this.date ? this.contentEl.createEl('input', { attr: { type: 'date', 'aria-label': this.title } }) : null;
-		if (input && this.date) input.value = this.date;
-		new Setting(this.contentEl)
-			.addButton((button) => button.setButtonText(this.translate('cycles.createConfirm.cancel')).onClick(() => this.close()))
-			.addButton((button) => {
-				input?.addEventListener('input', () => { button.setDisabled(!input.value || !input.validity.valid); });
-				button.setButtonText(this.confirm).setCta().onClick(() => {
-					if (input && (!input.value || !input.validity.valid)) return;
-					this.result = input?.value ?? 'confirmed';
-					this.close();
-				});
-			});
-		input?.focus();
-	}
-
-	/** Resolves dismissals and Cancel without a choice. */
-	onClose(): void {
-		this.contentEl.empty();
-		this.resolve(this.result);
-	}
 }
