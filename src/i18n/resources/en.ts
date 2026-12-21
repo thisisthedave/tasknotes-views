@@ -125,6 +125,11 @@ export const en = {
 		},
 	},
 	cycles: {
+		cli: {
+			source: 'Source cycle note path',
+			destination: 'Destination cycle note path',
+			preview: 'Preview without writing changes',
+		},
 		commands: {
 			create: 'Create cycle',
 			open: 'Open cycle note',

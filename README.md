@@ -133,3 +133,5 @@ Use `minor`, `major`, or an explicit semantic version instead of `patch` when ap
 ## License
 
 [MIT](LICENSE)
+
+See [automation commands](docs/commands.md) for the native CLI contract.

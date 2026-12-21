@@ -1,4 +1,4 @@
-import { App, moment as obsidianMoment, normalizePath, stringifyYaml, TFile } from 'obsidian';
+import { App, getFrontMatterInfo, moment as obsidianMoment, normalizePath, parseYaml, stringifyYaml, TFile } from 'obsidian';
 import type Moment from 'moment';
 import type TaskNotesViewsPlugin from '../main';
 import { getScope } from '../progress/OccurrenceProjection';
@@ -76,14 +76,15 @@ export class CycleSnapshotService {
 	constructor(private readonly app: App, private readonly plugin: TaskNotesViewsPlugin) {}
 
 	/** Marks a cycle closed and optionally creates its first immutable progress snapshot. */
-	async closeCycle(cycle: TFile, captureReason: 'manual-close' | 'automatic-rollover'): Promise<TFile | null> {
+	async closeCycle(cycle: TFile, captureReason: 'manual-close' | 'automatic-rollover', resume = false): Promise<TFile | null> {
 		const existingClosedAt = getFrontmatter(this.app, cycle)?.cycleClosedAt;
 		const closedAt = typeof existingClosedAt === 'string' ? existingClosedAt : moment().format();
 		let snapshot = this.resolveExistingSnapshot(cycle);
-		if (this.plugin.settings.snapshotCycleProgressOnClose) {
-			snapshot = snapshot
+		const recovered = resume && !snapshot ? await this.findUnlinkedCloseSnapshot(cycle) : null;
+		if (this.plugin.settings.snapshotCycleProgressOnClose || recovered) {
+			snapshot = recovered ?? (snapshot
 				? await this.refreshSnapshot(snapshot, cycle, closedAt, captureReason)
-				: await this.createSnapshot(cycle, closedAt, captureReason);
+				: await this.createSnapshot(cycle, closedAt, captureReason));
 		}
 		await this.app.fileManager.processFrontMatter(cycle, (frontmatter) => {
 			const properties = frontmatter as Record<string, unknown>;
@@ -162,7 +163,9 @@ export class CycleSnapshotService {
 		};
 		// Frontmatter must be part of the initial write because Obsidian may not cache a newly created file immediately.
 		const content = `---\n${stringifyYaml(properties).trimEnd()}\n---\n\n${body}`;
-		return this.app.vault.create(path, content);
+		const snapshot = await this.app.vault.create(path, content);
+		this.createdSnapshots.set(cycle, snapshot);
+		return snapshot;
 	}
 
 	/** Enriches an active occurrence-history snapshot into the immutable close-time graph payload. */
@@ -252,6 +255,24 @@ export class CycleSnapshotService {
 		const created = this.createdSnapshots.get(cycle);
 		return resolveSnapshotFile(this.app, cycle) ??
 			(created && this.app.vault.getAbstractFileByPath(created.path) === created ? created : null);
+	}
+
+	/** Recovers an immutable snapshot written before the source close marker could be saved. */
+	private async findUnlinkedCloseSnapshot(cycle: TFile): Promise<TFile | null> {
+		const parent = cycle.parent?.path;
+		const folder = normalizePath(`${parent && parent !== '/' ? `${parent}/` : ''}Cycle snapshots`);
+		const prefix = `${folder}/${cycle.basename} snapshot`;
+		const matches: TFile[] = [];
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (!file.path.startsWith(prefix)) continue;
+			const info = getFrontMatterInfo(await this.app.vault.read(file));
+			if (!info.exists) continue;
+			const data = parseYaml(info.frontmatter) as Record<string, unknown> | null;
+			if (data?.cycle === this.toWikilink(cycle) && data.progress &&
+				(data.captureReason === 'manual-close' || data.captureReason === 'automatic-rollover')) matches.push(file);
+		}
+		if (matches.length > 1) throw new Error('multiple-unlinked-close-snapshots');
+		return matches[0] ?? null;
 	}
 
 	/** Chooses a non-destructive snapshot filename beside the cycle project. */

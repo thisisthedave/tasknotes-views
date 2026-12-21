@@ -5,6 +5,7 @@ import type { Translate } from '../i18n';
 import { isTaskNotesProject } from '../tasknotes/TaskNotesProjectDetector';
 import { getCycleNumber, withCycleNumber } from './CycleNaming';
 import { CycleProjectService } from './CycleProjectService';
+import { CloseCycleService } from './CloseCycleService';
 import { CycleRolloverService } from './CycleRolloverService';
 import { CycleSnapshotService } from './CycleSnapshotService';
 import { CycleDateRange, getCycleDateRange, getNextCycleDateRange } from './CycleSchedule';
@@ -21,6 +22,16 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 	const projects = new CycleProjectService(plugin.app, plugin);
 	const rollover = new CycleRolloverService(plugin.app);
 	const snapshots = new CycleSnapshotService(plugin.app, plugin);
+	const close = new CloseCycleService(plugin, projects, rollover, snapshots);
+	if (typeof plugin.registerCliHandler === 'function') {
+		plugin.registerCliHandler('tasknotes-views:close-cycle', translate('cycles.commands.close'), {
+			source: { value: '<path>', description: translate('cycles.cli.source') },
+			destination: { value: '<path>', description: translate('cycles.cli.destination') },
+			preview: { description: translate('cycles.cli.preview') },
+		}, async params => JSON.stringify(await close.run({
+			source: params.source, destination: params.destination, preview: params.preview === 'true',
+		})));
+	}
 	registerCycleAssignmentCommands(plugin, projects);
 	let creatingCycle = false;
 
@@ -54,8 +65,9 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 				if (previous) {
 					const confirmed = await promptToConfirmRollover(plugin, previous, created);
 					if (confirmed) {
-						await snapshots.closeCycle(previous, 'automatic-rollover');
-						moved = await rollover.rollover(previous, created);
+						const result = await close.run({ source: previous.path, destination: created.path }, 'automatic-rollover');
+						if (!result.rolloverComplete) throw new Error(JSON.stringify(result));
+						moved = result.moved.length;
 					}
 				}
 				await projects.openCycleNote(created, choice.openIn);
@@ -102,7 +114,7 @@ export function registerCycleCommands(plugin: TaskNotesViewsPlugin): void {
 		name: translate('cycles.commands.close'),
 		callback: async () => {
 			try {
-				await runCloseCycleCommand(plugin, projects, rollover, snapshots);
+				await runCloseCycleCommand(plugin, projects, close);
 			} catch (error) {
 				console.error('[TaskNotes Views] Could not close cycle', error);
 				new Notice(translate('cycles.notices.closeError'));
@@ -202,8 +214,7 @@ class CycleCreateConfirmModal extends Modal {
 async function runCloseCycleCommand(
 	plugin: TaskNotesViewsPlugin,
 	projects: CycleProjectService,
-	rollover: CycleRolloverService,
-	snapshots: CycleSnapshotService,
+	close: CloseCycleService,
 ): Promise<void> {
 	const inferred = projects.inferNextCycle();
 	const active = plugin.app.workspace.getActiveFile();
@@ -239,8 +250,9 @@ async function runCloseCycleCommand(
 	if (!next) return;
 
 	const newProject = next.file ?? await createAdjacentCycle(plugin, projects, previous.file, next.createPath ?? prospectivePath);
-	await snapshots.closeCycle(previous.file, 'manual-close');
-	const count = await rollover.rollover(previous.file, newProject);
+	const result = await close.run({ source: previous.file.path, destination: newProject.path });
+	if (!result.rolloverComplete) throw new Error(JSON.stringify(result));
+	const count = result.moved.length;
 	new Notice(plugin.i18n.translate('cycles.notices.closedAndRolledOver', {
 		previousName: previous.file.basename,
 		count,

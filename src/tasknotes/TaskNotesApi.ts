@@ -15,6 +15,7 @@ export interface TaskNotesTask {
 	path: string;
 	title?: string;
 	status: string;
+	archived?: boolean;
 	scheduled?: string;
 	completedDate?: string;
 	timeEstimate?: number;

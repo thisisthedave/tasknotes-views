@@ -15,3 +15,18 @@ export class TFile {
 export function normalizePath(path: string): string {
 	return path.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\//, '').replace(/\/$/, '');
 }
+
+/** Reads JSON-backed frontmatter in close-operation fixtures. */
+export function getFrontMatterInfo(content: string) {
+	return { exists: true, frontmatter: content };
+}
+
+/** Parses the JSON subset of YAML used by the close-operation fixture. */
+export function parseYaml(content: string): unknown {
+	return JSON.parse(content) as unknown;
+}
+
+/** Supplies project detector tags for fixtures. */
+export function parseFrontMatterTags(): string[] {
+	return [];
+}
